@@ -130,6 +130,40 @@ pipeline {
             }
         }
 
+        stage("Safe Qube") {
+            // safe-qube (jrjohn/arcana-safe-qube): secrets, dependency CVEs, container/IaC config and
+            // Arcana rules. OBSERVE MODE (P2): a failing scan marks this stage UNSTABLE and keeps the
+            // build green; the report is archived. Same DinD-safe shape as Architecture Qube below.
+            steps {
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                    sh """
+                        SQ="arcana-safe-qube-\$(printf '%s' "\${BRANCH_NAME}-\${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
+                        trap 'docker rm -fv "\$SQ" >/dev/null 2>&1 || true' EXIT
+                        docker rm -fv "\$SQ" 2>/dev/null || true
+                        # Pinned in tools/safe-qube.version; NO :latest fallback (an unpinned image would
+                        # change the verdict without a commit here).
+                        SQ_IMG="arcana.boo/arcana/safe-qube:\$(tr -d '[:space:]' < tools/safe-qube.version)"
+                        docker image inspect "\$SQ_IMG" >/dev/null 2>&1 || docker pull -q "\$SQ_IMG" >/dev/null \\
+                            || { echo "\$SQ_IMG not pullable — NOT a pass"; exit 1; }
+                        docker create --name "\$SQ" -v /src -v /output "\$SQ_IMG" \\
+                            scan /src --framework embedded-stm32 --ci --format json,markdown,sarif -o /output >/dev/null
+                        tar --exclude=./.git --exclude=./target --exclude=./node_modules --exclude=./build \\
+                            --exclude=./.gradle --exclude=./coverage --exclude=./.scannerwork \\
+                            --exclude=./arch-qube-reports --exclude=./safe-qube-reports \\
+                            -C . -cf - . | docker cp - "\$SQ":/src
+                        set +e
+                        docker start -a "\$SQ"
+                        SQ_RC=\$?
+                        set -e
+                        mkdir -p safe-qube-reports
+                        docker cp "\$SQ":/output/. safe-qube-reports/ 2>/dev/null || true
+                        exit \$SQ_RC
+                    """
+                }
+                archiveArtifacts artifacts: 'safe-qube-reports/**', allowEmptyArchive: true
+            }
+        }
+
         stage("Architecture Qube") {
             steps {
                 // Blocking architecture gate at --threshold 90. The old `-v $(pwd):/project`
