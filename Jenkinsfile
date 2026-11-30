@@ -135,6 +135,7 @@ pipeline {
             // Arcana rules. OBSERVE MODE (P2): a failing scan marks this stage UNSTABLE and keeps the
             // build green; the report is archived. Same DinD-safe shape as Architecture Qube below.
             steps {
+                withCredentials([usernamePassword(credentialsId: 'github-credentials', usernameVariable: 'SQ_GH_USER', passwordVariable: 'GITHUB_TOKEN')]) {
                 catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
                     sh """
                         SQ="arcana-safe-qube-\$(printf '%s' "\${BRANCH_NAME}-\${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
@@ -146,7 +147,7 @@ pipeline {
                         docker image inspect "\$SQ_IMG" >/dev/null 2>&1 || docker pull -q "\$SQ_IMG" >/dev/null \\
                             || { echo "\$SQ_IMG not pullable — NOT a pass"; exit 1; }
                         docker create --name "\$SQ" -v /src -v /output "\$SQ_IMG" \\
-                            scan /src --framework embedded-stm32 --ci --format json,markdown,sarif -o /output >/dev/null
+                            scan /src --framework embedded-stm32 --ci --format json,markdown,sarif,pr-comment -o /output >/dev/null
                         tar --exclude=./.git --exclude=./target --exclude=./node_modules --exclude=./build \\
                             --exclude=./.gradle --exclude=./coverage --exclude=./.scannerwork \\
                             --exclude=./arch-qube-reports --exclude=./safe-qube-reports \\
@@ -157,8 +158,15 @@ pipeline {
                         set -e
                         mkdir -p safe-qube-reports
                         docker cp "\$SQ":/output/. safe-qube-reports/ 2>/dev/null || true
+                        # PR builds: one summary comment on the PR (edited on each build). Token via env NAME only.
+                        if [ -n "\${CHANGE_ID:-}" ]; then
+                            SQ_REPO=\$(printf '%s' "\${CHANGE_URL:-}" | sed -E 's#https://github.com/([^/]+/[^/]+)/pull/.*#\\1#')
+                            docker run --rm -e GITHUB_TOKEN --volumes-from "\$SQ" "\$SQ_IMG" \\
+                                pr-comment /output/safe-qube-pr-comment.md --repo "\$SQ_REPO" --pr "\$CHANGE_ID" || true
+                        fi
                         exit \$SQ_RC
                     """
+                }
                 }
                 archiveArtifacts artifacts: 'safe-qube-reports/**', allowEmptyArchive: true
             }
