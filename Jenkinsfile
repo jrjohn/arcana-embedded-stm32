@@ -170,7 +170,10 @@ pipeline {
                     // BLOCKING (P3): a critical finding, or a scan that could not run, fails the build;
                     // below threshold without a critical is a warning (UNSTABLE). Exit codes: safe-qube 0.6.0.
                     if (sqRc == 3) {
-                        unstable('safe-qube: below threshold (no critical) — see safe-qube-reports')
+                        // stage-only warning: a build marked UNSTABLE is reported to GitHub as a FAILED check
+                        catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                            error('safe-qube: below threshold (no critical) — see safe-qube-reports')
+                        }
                     } else if (sqRc != 0) {
                         error("safe-qube: critical finding or scan failure (exit ${sqRc}) — see safe-qube-reports")
                     }
