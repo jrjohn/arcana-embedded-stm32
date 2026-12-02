@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.1...v1.2.2) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** update dependency tar to v8 ([#33](https://github.com/jrjohn/arcana-embedded-stm32/issues/33)) ([81eb7a4](https://github.com/jrjohn/arcana-embedded-stm32/commit/81eb7a469d4ec84e09c2d0d0aae8cc00b4e56d57))
+
 ## [1.2.1](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.0...v1.2.1) (2026-12-02)
 
 
