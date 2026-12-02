@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.0...v1.2.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **security:** mbedtls 3.6.0 → 3.6.6 ([b263d89](https://github.com/jrjohn/arcana-embedded-stm32/commit/b263d8917f115348a106a91d367e6ddf9262525e))
+* **security:** mbedtls 3.6.0 → 3.6.6(3 個 critical CVE) ([#30](https://github.com/jrjohn/arcana-embedded-stm32/issues/30)) ([b263d89](https://github.com/jrjohn/arcana-embedded-stm32/commit/b263d8917f115348a106a91d367e6ddf9262525e))
+
 ## [1.2.0](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.1.0...v1.2.0) (2026-11-25)
 
 
