@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.3](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.2...v1.2.3) (2026-12-03)
+
+
+### Bug Fixes
+
+* **security:** safe-qube 74.8 → 97.1 ([#35](https://github.com/jrjohn/arcana-embedded-stm32/issues/35)) ([025829f](https://github.com/jrjohn/arcana-embedded-stm32/commit/025829f6b9c5c7fc445c48704d23c375413fdfad))
+
 ## [1.2.2](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.1...v1.2.2) (2026-12-02)
 
 
