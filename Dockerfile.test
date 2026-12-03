@@ -5,8 +5,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && pip3 install lcov_cobertura --break-system-packages \
     && rm -rf /var/lib/apt/lists/*
 
+RUN useradd -u 10001 -U -m tester && mkdir -p /workspace && chown 10001:10001 /workspace
 WORKDIR /workspace
-COPY . .
+COPY --chown=10001:10001 . .
+USER 10001
 
 # Configure & build
 RUN cmake -S Tests -B Tests/build -G Ninja -DCMAKE_BUILD_TYPE=Debug
@@ -16,7 +18,7 @@ RUN cmake --build Tests/build -- -j$(nproc)
 # Run tests. The exit code is recorded, not swallowed: coverage is still generated below,
 # then the last RUN fails the image build (and the Jenkins stage) if any test failed.
 # (Previously `|| true` — a failing host test produced a green build.)
-RUN cd Tests/build && { ctest --output-on-failure; echo $? > /workspace/ctest.rc; }
+RUN { ctest --test-dir Tests/build --output-on-failure; echo $? > /workspace/ctest.rc; }
 
 # Generate lcov → filter → convert to Cobertura XML
 RUN lcov --capture \

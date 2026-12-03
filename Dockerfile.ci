@@ -9,17 +9,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake make \
     && rm -rf /var/lib/apt/lists/*
 
+RUN useradd -u 10001 -U -m builder \
+    && mkdir -p /app /artifacts && chown 10001:10001 /app /artifacts
 WORKDIR /app
-COPY . .
+COPY --chown=10001:10001 . .
+USER 10001
 
 # Use CI placeholder credentials (real Credentials.hpp is gitignored)
 RUN cp Targets/stm32f103ze/Main/core/Credentials.hpp.ci \
        Targets/stm32f103ze/Main/core/Credentials.hpp
 
-RUN mkdir -p build && cd build && cmake -DCMAKE_BUILD_TYPE=Release .. && make -j$(nproc)
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -- -j$(nproc)
 
 FROM builder AS artifacts
-RUN mkdir -p /artifacts \
-    && cp /app/build/*.bin /artifacts/ 2>/dev/null || true \
+RUN cp /app/build/*.bin /artifacts/ 2>/dev/null || true \
     && cp /app/build/*.hex /artifacts/ 2>/dev/null || true \
     && cp /app/build/*.elf /artifacts/ 2>/dev/null || true
