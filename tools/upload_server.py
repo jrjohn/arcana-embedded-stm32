@@ -287,5 +287,5 @@ if __name__ == "__main__":
 
     # No request timeout — large file uploads can take hours over slow links
     app.config['MAX_CONTENT_LENGTH'] = None  # no body size limit
-    app.run(host=args.host, port=args.port, debug=True, ssl_context=ssl_ctx,
+    app.run(host=args.host, port=args.port, debug=os.environ.get('UPLOAD_SERVER_DEBUG') == '1', ssl_context=ssl_ctx,
             threaded=True)
