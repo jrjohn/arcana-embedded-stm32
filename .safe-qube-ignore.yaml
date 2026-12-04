@@ -1,0 +1,10 @@
+# safe-qube exceptions. Each entry needs a reason with evidence and an expiry (re-check when it lapses).
+ignore:
+  - id: CVE-2025-66442
+    path: Shared/Inc/mbedtls/build_info.h
+    reason: >-
+      Not affected. The timing side channel only appears when mbedtls is built with Clang/LLVM's
+      select-optimize. This firmware is built with arm-none-eabi-gcc (Dockerfile.ci), has
+      MBEDTLS_HAVE_ASM enabled (mbedtls_config.h) — which the advisory states is unaffected on Arm —
+      and does not compile RSA at all. Ref: mbedtls-security-advisory-2026-03. Re-check for a 3.6.x fix.
+    expires: 2027-03-01
