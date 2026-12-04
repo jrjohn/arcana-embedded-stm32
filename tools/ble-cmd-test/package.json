@@ -16,6 +16,8 @@
     "tar": "^8.0.0",
     "brace-expansion@1": "^1.1.21",
     "brace-expansion@2": "^2.1.7",
-    "ip-address": "^10.7.4"
+    "ip-address": "^10.7.4",
+    "glob": "^14.0.6",
+    "minimatch": "^11.0.8"
   }
 }
