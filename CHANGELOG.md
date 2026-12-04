@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.4](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.3...v1.2.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update dependency glob to v15 ([#38](https://github.com/jrjohn/arcana-embedded-stm32/issues/38)) ([fa5c30e](https://github.com/jrjohn/arcana-embedded-stm32/commit/fa5c30e9fc1da455c2888180e08a14a93ce14371))
+
 ## [1.2.3](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.2...v1.2.3) (2026-12-03)
 
 
