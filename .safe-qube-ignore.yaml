@@ -8,3 +8,11 @@ ignore:
       MBEDTLS_HAVE_ASM enabled (mbedtls_config.h) — which the advisory states is unaffected on Arm —
       and does not compile RSA at all. Ref: mbedtls-security-advisory-2026-03. Re-check for a 3.6.x fix.
     expires: 2027-03-01
+  - id: sonar-api-token
+    path: Jenkinsfile
+    reason: >-
+      Rotated. A SonarQube admin token was committed to Jenkinsfile in the past (still visible in git
+      history). It was revoked on 2026-12-06 together with every other admin token; Jenkins and all
+      other consumers got new per-service tokens. The value in history no longer authenticates.
+      Re-check on expiry that no token is back in Jenkinsfile.
+    expires: 2027-06-01
