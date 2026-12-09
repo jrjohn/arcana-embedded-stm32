@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.5](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.4...v1.2.5) (2026-12-09)
+
+
+### Bug Fixes
+
+* **reg:** 驗證伺服器 ECDSA 簽章後才使用 server_pub ([#42](https://github.com/jrjohn/arcana-embedded-stm32/issues/42)) ([b489f05](https://github.com/jrjohn/arcana-embedded-stm32/commit/b489f05d01805560104eb19e467bc7c3d68283ab))
+
 ## [1.2.4](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.3...v1.2.4) (2026-12-04)
 
 
