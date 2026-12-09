@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.6](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.5...v1.2.6) (2026-12-09)
+
+
+### Bug Fixes
+
+* **reg:** kCompanyPub 改為正式 reg-api 的公司公鑰 ([#44](https://github.com/jrjohn/arcana-embedded-stm32/issues/44)) ([8b0d3e8](https://github.com/jrjohn/arcana-embedded-stm32/commit/8b0d3e807a149919dc717809439a9a0ef7836ffa))
+
 ## [1.2.5](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.4...v1.2.5) (2026-12-09)
 
 
