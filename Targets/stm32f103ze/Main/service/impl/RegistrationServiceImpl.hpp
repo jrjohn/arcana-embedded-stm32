@@ -5,9 +5,30 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "semphr.h"
+#include "CompanyKey.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace arcana {
 namespace reg {
+
+/**
+ * Verify the registration server's ephemeral ECDH key.
+ *
+ * Server side (tools/server/registration_api.py ecdsa_sign_server_pub):
+ *   sig = ECDSA-P256-SHA256(company_priv, server_pub[64] || device_id[0:8]), DER.
+ * Binding device_id stops a signature captured for one device being replayed
+ * to another. Strict DER only; any parse anomaly is a rejection.
+ *
+ * @param companyPub  64-byte raw x||y company public key (trust anchor)
+ * @param serverPub   64-byte raw x||y server public key as received
+ * @param deviceId    8 ASCII chars, as sent in RegisterRequest.device_id
+ * @return true only if the signature verifies under companyPub
+ */
+bool verifyServerPubSignature(const uint8_t companyPub[64],
+                              const uint8_t serverPub[64],
+                              const char* deviceId,
+                              const uint8_t* derSig, size_t derLen);
 
 class RegistrationServiceImpl : public RegistrationService {
 public:
@@ -61,6 +82,10 @@ private:
     uint8_t mServerPubLen = 0;
     uint8_t mEcdsaSig[72];
     uint8_t mEcdsaSigLen = 0;
+
+    // Trust anchor for server_pub signatures. Only the test-access friend
+    // repoints it (to a test key); production always uses kCompanyPub.
+    const uint8_t* mTrustAnchor = crypto::kCompanyPub;
 };
 
 } // namespace reg
