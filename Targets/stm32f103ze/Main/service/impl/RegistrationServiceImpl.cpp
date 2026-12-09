@@ -20,6 +20,7 @@ extern "C" {
 #include "uECC.h"
 }
 #include "mbedtls/md.h"
+#include "mbedtls/sha256.h"
 
 namespace arcana {
 namespace reg {
@@ -447,7 +448,10 @@ bool RegistrationServiceImpl::httpRegister(Esp8266& esp) {
     esp.sendCmd("AT+CIPCLOSE", "OK", 1000);
 
     if (found && mCreds.valid) {
+        mCreds.hasCommKey = false;
         // --- ECDH: derive comm_key from shared secret ---
+        // parseResponse only sets mCreds.valid after server_pub has verified
+        // against the company key, so mServerPub is authenticated here.
         if (mServerPubLen == 64) {
             // uECC shared secret: devPriv × serverPub
             uint8_t shared[32];
@@ -485,15 +489,20 @@ bool RegistrationServiceImpl::httpRegister(Esp8266& esp) {
                 { uint32_t ck; memcpy(&ck, mCreds.commKey, 4);
                   LOG_I(ats::ErrorSource::Reg, 0x0D21, ck); }  // comm_key derived
             }
-        } else if (mServerPubLen == 32) {
-            // Fallback: server sent comm_key directly (no ECDH)
-            memcpy(mCreds.commKey, mServerPub, 32);
-            mCreds.hasCommKey = true;
-            LOG_I(ats::ErrorSource::Reg, 0x0D21);
         }
+        // No other server_pub shape is accepted: the former "32 bytes = comm_key
+        // in the clear" fallback let anyone on the path choose the key.
 
         // Clear ephemeral private key (PFS)
         memset(devPriv, 0, sizeof(devPriv));
+
+        if (!mCreds.hasCommKey) {
+            // ECDH failed (invalid point etc.) — do not report a registration
+            // whose command/data channel key was never established.
+            mCreds.valid = false;
+            LOG_E(ats::ErrorSource::Reg, evt::REG_ECDH_FAIL);
+            return false;
+        }
 
         LOG_I(ats::ErrorSource::Reg, evt::REG_OK);
         return true;
@@ -502,6 +511,52 @@ bool RegistrationServiceImpl::httpRegister(Esp8266& esp) {
     memset(devPriv, 0, sizeof(devPriv));
     LOG_E(ats::ErrorSource::Reg, evt::REG_PARSE_FAIL);
     return false;
+}
+
+namespace {
+
+// Parse one DER INTEGER (minimal encoding, positive) into a 32-byte big-endian
+// buffer. Advances *p. Returns false on any non-canonical or oversized value.
+bool derReadInt(const uint8_t*& p, const uint8_t* end, uint8_t out[32]) {
+    if (end - p < 2 || p[0] != 0x02) return false;
+    size_t n = p[1];
+    p += 2;
+    if (n == 0 || n > 33 || (size_t)(end - p) < n) return false;
+    if (p[0] & 0x80) return false;                              // negative
+    if (n > 1 && p[0] == 0x00 && !(p[1] & 0x80)) return false;  // non-minimal
+    if (n == 33) { ++p; --n; }                                  // 0x00 sign pad
+    memset(out, 0, 32);
+    memcpy(out + (32 - n), p, n);
+    p += n;
+    return true;
+}
+
+} // namespace
+
+bool verifyServerPubSignature(const uint8_t companyPub[64],
+                              const uint8_t serverPub[64],
+                              const char* deviceId,
+                              const uint8_t* derSig, size_t derLen) {
+    if (!companyPub || !serverPub || !deviceId || !derSig) return false;
+    // SEQUENCE { INTEGER r, INTEGER s }, short-form length, nothing trailing.
+    if (derLen < 8 || derLen > 72) return false;
+    if (derSig[0] != 0x30 || derSig[1] >= 0x80 || (size_t)derSig[1] + 2 != derLen) return false;
+    const uint8_t* p = derSig + 2;
+    const uint8_t* end = derSig + derLen;
+    uint8_t rs[64];
+    if (!derReadInt(p, end, rs) || !derReadInt(p, end, rs + 32) || p != end) return false;
+
+    uint8_t msg[64 + 8];
+    memcpy(msg, serverPub, 64);
+    memcpy(msg + 64, deviceId, 8);
+    uint8_t hash[32];
+    if (mbedtls_sha256(msg, sizeof(msg), hash, 0) != 0) return false;
+
+    const struct uECC_Curve_t* curve = uECC_secp256r1();
+    // uECC_verify rejects r/s outside [1, n-1]; also make sure the anchor is a
+    // valid point (a zeroed/garbled key must not accept anything).
+    if (!uECC_valid_public_key(companyPub, curve)) return false;
+    return uECC_verify(companyPub, hash, sizeof(hash), rs, curve) == 1;
 }
 
 bool RegistrationServiceImpl::parseResponse(const uint8_t* payload, uint16_t len) {
@@ -518,6 +573,26 @@ bool RegistrationServiceImpl::parseResponse(const uint8_t* payload, uint16_t len
         return false;
     }
 
+    // Authenticate the server before accepting anything from it. server_pub
+    // must be a 64-byte P-256 point signed by the company key over
+    // (server_pub || device_id). No signature, a bad one, or any other
+    // server_pub length (incl. the legacy 32-byte raw comm_key) is rejected.
+    mServerPubLen = 0;
+    mEcdsaSigLen = 0;
+    if (resp.server_pub.size != 64) {
+        LOG_E(ats::ErrorSource::Reg, evt::REG_NO_SERVER_PUB, (uint32_t)resp.server_pub.size);
+        return false;
+    }
+    if (!verifyServerPubSignature(mTrustAnchor, resp.server_pub.bytes, mDeviceId,
+                                  resp.ecdsa_sig.bytes, resp.ecdsa_sig.size)) {
+        LOG_E(ats::ErrorSource::Reg, evt::REG_SIG_INVALID, (uint32_t)resp.ecdsa_sig.size);
+        return false;
+    }
+    memcpy(mServerPub, resp.server_pub.bytes, 64);
+    mServerPubLen = 64;
+    memcpy(mEcdsaSig, resp.ecdsa_sig.bytes, resp.ecdsa_sig.size);
+    mEcdsaSigLen = (uint8_t)resp.ecdsa_sig.size;
+
     // Store credentials (memcpy + explicit null-terminate to avoid -Wstringop-truncation)
     memcpy(mCreds.mqttUser, resp.mqtt_user, sizeof(mCreds.mqttUser) - 1);
     mCreds.mqttUser[sizeof(mCreds.mqttUser) - 1] = '\0';
@@ -530,18 +605,6 @@ bool RegistrationServiceImpl::parseResponse(const uint8_t* payload, uint16_t len
     mCreds.uploadToken[sizeof(mCreds.uploadToken) - 1] = '\0';
     memcpy(mCreds.topicPrefix, resp.topic_prefix, sizeof(mCreds.topicPrefix) - 1);
     mCreds.topicPrefix[sizeof(mCreds.topicPrefix) - 1] = '\0';
-
-    // Extract server_pub and ecdsa_sig (new fields)
-    mServerPubLen = 0;
-    mEcdsaSigLen = 0;
-    if (resp.server_pub.size == 64) {
-        memcpy(mServerPub, resp.server_pub.bytes, 64);
-        mServerPubLen = 64;
-    }
-    if (resp.ecdsa_sig.size > 0 && resp.ecdsa_sig.size <= 72) {
-        memcpy(mEcdsaSig, resp.ecdsa_sig.bytes, resp.ecdsa_sig.size);
-        mEcdsaSigLen = (uint8_t)resp.ecdsa_sig.size;
-    }
 
     mCreds.valid = true;
     return true;

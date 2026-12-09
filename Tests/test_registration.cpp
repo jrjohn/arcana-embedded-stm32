@@ -802,3 +802,216 @@ TEST(RegistrationHttp, RegisterSendOkFailureBails) {
     bool ok = reg.doRegistration();
     EXPECT_FALSE(ok);
 }
+
+// ───────────────────────────────────────────────────────────────────────────
+// Server authentication: ecdsa_sig over SHA-256(server_pub || device_id[0:8])
+// signed by the company key (tools/server/registration_api.py
+// ecdsa_sign_server_pub, P-256, DER). A response that cannot prove it came
+// from the company key must not register the device nor feed ECDH.
+// ───────────────────────────────────────────────────────────────────────────
+
+#include "mbedtls/sha256.h"
+#include "CompanyKey.hpp"
+
+namespace arcana { namespace reg {
+struct RegistrationServiceTestAccess {
+#ifndef ARCANA_REG_CONTROL_OLD
+    static void setTrustAnchor(RegistrationServiceImpl& r, const uint8_t* pub) {
+        r.mTrustAnchor = pub;
+    }
+#endif
+};
+}}
+using arcana::reg::RegistrationServiceTestAccess;
+
+namespace {
+
+int testRng(uint8_t* dest, unsigned size) {
+    static uint32_t s = 0xC0FFEE11;
+    for (unsigned i = 0; i < size; ++i) {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        dest[i] = static_cast<uint8_t>(s >> 16);
+    }
+    return 1;
+}
+
+/* Minimal DER encoder for an ECDSA (r, s) pair — mirrors what Python
+ * `cryptography` emits for COMPANY_PRIV.sign(...). */
+std::vector<uint8_t> derInt(const uint8_t v[32]) {
+    int i = 0;
+    while (i < 31 && v[i] == 0) ++i;
+    std::vector<uint8_t> out;
+    if (v[i] & 0x80) out.push_back(0x00);
+    out.insert(out.end(), v + i, v + 32);
+    return out;
+}
+std::vector<uint8_t> toDer(const uint8_t rs[64]) {
+    auto r = derInt(rs), s = derInt(rs + 32);
+    std::vector<uint8_t> out{0x30, (uint8_t)(4 + r.size() + s.size()),
+                             0x02, (uint8_t)r.size()};
+    out.insert(out.end(), r.begin(), r.end());
+    out.push_back(0x02); out.push_back((uint8_t)s.size());
+    out.insert(out.end(), s.begin(), s.end());
+    return out;
+}
+
+struct TestCompany {
+    uint8_t priv[32];
+    uint8_t pub[64];
+    TestCompany() {
+        uECC_set_rng(testRng);
+        uECC_make_key(pub, priv, uECC_secp256r1());
+    }
+    std::vector<uint8_t> sign(const uint8_t* serverPub, size_t len, const char* devId) const {
+        uint8_t msg[72];
+        std::memcpy(msg, serverPub, len);
+        std::memcpy(msg + len, devId, 8);
+        uint8_t h[32];
+        mbedtls_sha256(msg, len + 8, h, 0);
+        uint8_t rs[64];
+        uECC_set_rng(testRng);
+        uECC_sign(priv, h, 32, rs, uECC_secp256r1());
+        return toDer(rs);
+    }
+};
+
+TestCompany& company() { static TestCompany c; return c; }
+
+void makeServerPub(uint8_t pub[64]) {
+    uint8_t priv[32];
+    uECC_set_rng(testRng);
+    uECC_make_key(pub, priv, uECC_secp256r1());
+}
+
+/* Drive doRegistration with one framed RegisterResponse. */
+bool registerWith(RegistrationServiceImpl& reg,
+                  const uint8_t* serverPub, uint16_t pubLen,
+                  const uint8_t* sig, uint16_t sigLen) {
+    uint8_t pb[300];
+    size_t pbLen = encodeRegisterResponse(pb, sizeof(pb), true,
+        "DEADBEEF", "pwd", "broker.example", 1883, "tok", "/arcana/DEADBEEF",
+        serverPub, pubLen, sig, sigLen);
+    EXPECT_GT(pbLen, 0u);
+    std::vector<uint8_t> framed(9 + pbLen);
+    framed[0] = 0xAC; framed[1] = 0xDA; framed[2] = 0x01; framed[3] = 0x01; framed[4] = 0x10;
+    framed[5] = (uint8_t)(pbLen & 0xFF); framed[6] = (uint8_t)(pbLen >> 8);
+    std::memcpy(framed.data() + 7, pb, pbLen);
+    uint16_t crc = computeCrc16(framed.data(), 7 + pbLen);
+    framed[7 + pbLen] = (uint8_t)(crc & 0xFF);
+    framed[8 + pbLen] = (uint8_t)(crc >> 8);
+    std::string http = "HTTP/1.1 200 OK\r\n\r\n";
+    std::vector<uint8_t> resp(http.begin(), http.end());
+    resp.insert(resp.end(), framed.begin(), framed.end());
+
+    auto& esp = Esp8266::getInstance();
+    esp.pushResponse("OK"); esp.pushResponse(">"); esp.pushResponse("");
+    esp.pushResponse(""); esp.pushResponse("SEND OK");
+    esp.pushResponseBytes(resp.data(), resp.size());
+    for (int i = 0; i < 5; ++i) esp.pushResponse("");
+    esp.pushResponse("OK");
+    arcana::atsstorage::test_storage_set_load_ok(false);
+    reg.invalidate();
+    return reg.doRegistration();
+}
+
+} // namespace
+
+#ifndef ARCANA_REG_CONTROL_OLD
+TEST(RegistrationServerAuth, ValidSignatureRegistersAndDerivesCommKey) {      // (a)
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    RegistrationServiceTestAccess::setTrustAnchor(reg, company().pub);
+    uint8_t pub[64]; makeServerPub(pub);
+    auto sig = company().sign(pub, 64, reg.deviceId());
+    EXPECT_TRUE(registerWith(reg, pub, 64, sig.data(), (uint16_t)sig.size()));
+    EXPECT_TRUE(reg.isRegistered());
+    EXPECT_TRUE(reg.credentials().hasCommKey);
+    RegistrationServiceTestAccess::setTrustAnchor(reg, arcana::crypto::kCompanyPub);
+}
+
+TEST(RegistrationServerAuth, SignatureFromOtherKeyRejected) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);   // trust anchor = production kCompanyPub, test key is not it
+    uint8_t pub[64]; makeServerPub(pub);
+    auto sig = company().sign(pub, 64, reg.deviceId());
+    EXPECT_FALSE(registerWith(reg, pub, 64, sig.data(), (uint16_t)sig.size()));
+    EXPECT_FALSE(reg.isRegistered());
+}
+
+TEST(RegistrationServerAuth, SignatureForOtherDeviceRejected) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    RegistrationServiceTestAccess::setTrustAnchor(reg, company().pub);
+    uint8_t pub[64]; makeServerPub(pub);
+    auto sig = company().sign(pub, 64, "00000000");   // replayed from another device
+    EXPECT_FALSE(registerWith(reg, pub, 64, sig.data(), (uint16_t)sig.size()));
+    EXPECT_FALSE(reg.isRegistered());
+    RegistrationServiceTestAccess::setTrustAnchor(reg, arcana::crypto::kCompanyPub);
+}
+
+TEST(RegistrationServerAuth, VerifierRejectsMalformedDer) {
+    uint8_t pub[64]; makeServerPub(pub);
+    const char* id = "DEADBEEF";
+    auto sig = company().sign(pub, 64, id);
+    using arcana::reg::verifyServerPubSignature;
+    EXPECT_TRUE(verifyServerPubSignature(company().pub, pub, id, sig.data(), sig.size()));
+    auto trailing = sig; trailing.push_back(0x00);
+    EXPECT_FALSE(verifyServerPubSignature(company().pub, pub, id, trailing.data(), trailing.size()));
+    auto badLen = sig; badLen[1] ^= 0x01;
+    EXPECT_FALSE(verifyServerPubSignature(company().pub, pub, id, badLen.data(), badLen.size()));
+    auto badTag = sig; badTag[0] = 0x31;
+    EXPECT_FALSE(verifyServerPubSignature(company().pub, pub, id, badTag.data(), badTag.size()));
+    auto flipped = sig; flipped.back() ^= 0x01;
+    EXPECT_FALSE(verifyServerPubSignature(company().pub, pub, id, flipped.data(), flipped.size()));
+    uint8_t zeros[8] = {0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00};
+    EXPECT_FALSE(verifyServerPubSignature(company().pub, pub, id, zeros, sizeof(zeros)));
+    EXPECT_FALSE(verifyServerPubSignature(company().pub, pub, id, nullptr, 0));
+}
+#endif
+
+TEST(RegistrationServerAuth, TamperedServerPubRejected) {                       // (b)
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+#ifndef ARCANA_REG_CONTROL_OLD
+    RegistrationServiceTestAccess::setTrustAnchor(reg, company().pub);
+#endif
+    uint8_t pub[64]; makeServerPub(pub);
+    auto sig = company().sign(pub, 64, reg.deviceId());
+    uint8_t mitm[64]; makeServerPub(mitm);   // attacker's own valid point
+    EXPECT_FALSE(registerWith(reg, mitm, 64, sig.data(), (uint16_t)sig.size()));
+    EXPECT_FALSE(reg.isRegistered());
+    /* single-byte flip of the signed key as well */
+    pub[10] ^= 0x01;
+    EXPECT_FALSE(registerWith(reg, pub, 64, sig.data(), (uint16_t)sig.size()));
+    EXPECT_FALSE(reg.isRegistered());
+#ifndef ARCANA_REG_CONTROL_OLD
+    RegistrationServiceTestAccess::setTrustAnchor(reg, arcana::crypto::kCompanyPub);
+#endif
+}
+
+TEST(RegistrationServerAuth, EmptyOrShortSignatureRejected) {                   // (c)
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    uint8_t pub[64]; makeServerPub(pub);
+    EXPECT_FALSE(registerWith(reg, pub, 64, nullptr, 0));
+    EXPECT_FALSE(reg.isRegistered());
+    const uint8_t shortSig[5] = {0x30, 0x03, 0x02, 0x01, 0x01};
+    EXPECT_FALSE(registerWith(reg, pub, 64, shortSig, sizeof(shortSig)));
+    EXPECT_FALSE(reg.isRegistered());
+}
+
+TEST(RegistrationServerAuth, ThirtyTwoByteServerPubRejected) {                  // (d)
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    uint8_t key[32];
+    for (int i = 0; i < 32; ++i) key[i] = (uint8_t)(0xA0 + i);
+    EXPECT_FALSE(registerWith(reg, key, 32, nullptr, 0));
+    EXPECT_FALSE(reg.isRegistered());
+}
+
+TEST(RegistrationServerAuth, MissingServerPubRejected) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    EXPECT_FALSE(registerWith(reg, nullptr, 0, nullptr, 0));
+    EXPECT_FALSE(reg.isRegistered());
+}

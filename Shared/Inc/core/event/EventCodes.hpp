@@ -277,6 +277,9 @@ static const uint16_t REG_OK              = 0x0D10;
 static const uint16_t REG_PARSE_FAIL      = 0x0D11;
 static const uint16_t REG_PB_DECODE_FAIL  = 0x0D12;  // p=len
 static const uint16_t REG_SERVER_ERROR    = 0x0D13;
+static const uint16_t REG_SIG_INVALID     = 0x0D14;  // p=sig len; server_pub not signed by company key
+static const uint16_t REG_NO_SERVER_PUB   = 0x0D15;  // p=server_pub len (must be 64)
+static const uint16_t REG_ECDH_FAIL       = 0x0D16;
 
 // ---------------------------------------------------------------------------
 // ESP Flasher  (0x0E00 - 0x0EFF)
