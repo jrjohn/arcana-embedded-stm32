@@ -64,10 +64,11 @@ public:
         return false;
     }
 
-private:
-    static bool readPage(uint32_t addr, uint8_t secret[32]) {
-        const auto* page = reinterpret_cast<const KeyPage*>(addr);
-
+    /**
+     * @brief Validate one key page image and copy its secret out.
+     * Pure function (no flash access) so the validation rules are host-testable.
+     */
+    static bool parsePage(const KeyPage* page, uint8_t secret[32]) {
         if (page->magic != MAGIC) return false;
         if (page->version != 1 || page->keyLen != 32) return false;
         if (!(page->flags & FLAG_PROVISIONED)) return false;
@@ -79,6 +80,11 @@ private:
 
         memcpy(secret, page->secret, 32);
         return true;
+    }
+
+private:
+    static bool readPage(uint32_t addr, uint8_t secret[32]) {
+        return parsePage(reinterpret_cast<const KeyPage*>(addr), secret);
     }
 };
 

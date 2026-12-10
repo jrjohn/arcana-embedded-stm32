@@ -1,0 +1,96 @@
+# README claim -> wiring + tests ledger, checked by arch-qube rule `readme-claims` (#23).
+# Format: arcana-arch-qube docs/readme-claims.md. Re-verified against origin/main 2026-12-10.
+version: 1
+claims:
+  # ── F103 Dashboard ──────────────────────────────────────────────
+  - id: display-abstraction
+    readme: "IDisplay interface, Adapter pattern"
+    wired:
+      - symbol: IDisplay
+        from: Targets/stm32f103ze/Main/AppContainer.cpp
+    tests: [Tests/test_widgets.cpp, Tests/test_display_clock.cpp]
+  - id: toast-overlay
+    readme: "Centered repaint-on-top, auto-dismiss"
+    wired: [Toast]
+    tests: [Tests/test_main_view.cpp]
+  - id: lcd-dashboard
+    readme: "Temperature, SD stats, MQTT status (ViewModel dirty)"
+    wired: [MainViewModel]
+    tests: [Tests/test_lcd_viewmodel.cpp, Tests/test_main_view.cpp]
+  - id: ecg-waveform
+    readme: "250Hz sweep display, synthetic Lead II"
+    wired: [EcgDisplay]
+    tests: [Tests/test_main_view.cpp]
+  - id: sd-storage
+    readme: "exFAT, auto-format on corruption"
+    wired: [AtsStorageServiceImpl]
+    tests: [Tests/test_atsstorage.cpp]
+  - id: arcanats
+    readme: "Daily .ats rotation, device.ats lifecycle, ChaCha20 encrypted"
+    wired: [ArcanaTsDb, ChaCha20Cipher]
+    tests: [Tests/test_arcanats_db.cpp, Tests/test_chacha20.cpp]
+  - id: sdio-recovery
+    readme: "Reactive SDIO reinit + retry on disk error"
+    wired: [sdio_force_reinit]
+    tests: [Tests/test_fatfs_file_port.cpp, WriteRecoveryEventsBothChannels]
+  - id: event-driven-lcd
+    readme: "xTaskNotify render (no timer polling)"
+    wired: [MainView]
+    tests: [Tests/test_main_view.cpp]
+  - id: ble
+    readme: "HC-08 transparent UART, ChaCha20 encrypted sensor push"
+    wired: [Hc08Ble, BleServiceImpl]
+    tests: [Tests/test_hc08ble_driver.cpp, Tests/test_ble.cpp]
+  - id: frame-reassembly
+    readme: "FrameAssembler state machine handles BLE MTU=20"
+    wired: [FrameAssembler]
+    tests: [Tests/test_frame_assembler.cpp]
+  - id: command-bridge
+    readme: "BLE + MQTT share one command registry + crypto path, 8 commands"
+    wired: [CommandBridge]
+    tests: [Tests/test_command_bridge.cpp, Tests/test_commands_f103.cpp]
+  - id: ntp-clock
+    readme: "ESP8266 UDP NTP, RTC restore from device.ats on boot"
+    wired: [SystemClock]
+    tests: [Tests/test_wifi.cpp, Tests/test_display_clock.cpp]
+  # ── Security Architecture ───────────────────────────────────────
+  - id: transport-tls
+    readme: "TLS/SSL (MQTT 8883, HTTPS registration, OTA, upload)"
+    wired: [MqttServiceImpl, HttpUploadServiceImpl]
+    tests: [Tests/test_mqtt.cpp, Tests/test_httpupload.cpp, Tests/test_ota.cpp]
+  - id: sensor-encryption
+    readme: "ChaCha20 + comm_key (rotates on re-register)"
+    wired: [ChaCha20]
+    tests: [Tests/test_chacha20.cpp, Tests/test_registration.cpp]
+  - id: command-crypto
+    readme: "ChaCha20 + HMAC-SHA256 + session key"
+    wired: [KeyExchangeManager]
+    tests: [Tests/test_command_bridge.cpp, Tests/test_sha256.cpp, Tests/test_crypto_engine.cpp]
+  - id: ble-session-gate
+    readme: "Session gate — ECDH required before any communication"
+    wired: [BleServiceImpl]
+    tests: [Tests/test_ble.cpp]
+  - id: key-exchange
+    readme: "ECDH P-256 via micro-ecc"
+    wired: [uECC_shared_secret, KeyExchangeManager]
+    tests: [Tests/test_key_exchange.cpp]
+  - id: server-auth
+    readme: "verified on-device with `uECC_verify`"
+    wired: [verifyServerPubSignature, uECC_verify]
+    tests:
+      - SignatureFromOtherKeyRejected
+      - TamperedServerPubRejected
+      - ValidSignatureRegistersAndDerivesCommKey
+  - id: key-storage
+    readme: "flash KeyStore (A/B key pages, CRC-32 checked)"
+    wired: [KeyStore]
+    tests: [Tests/test_keystore.cpp, CorruptedSecretFailsCrc]
+  - id: logging
+    readme: "Structured LOG_* macros → Serial + ATS file + Syslog"
+    wired: [SyslogAppender]
+    tests: [Tests/test_appenders.cpp, Tests/test_log.cpp]
+non_features:
+  - readme: "Flash (text+data) | "
+    reason: arm-none-eabi-size 實測的建置大小(註明日期),不是功能宣稱
+  - readme: "RAM (bss+data) | "
+    reason: arm-none-eabi-size 實測的建置大小(註明日期),不是功能宣稱
