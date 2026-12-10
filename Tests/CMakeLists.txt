@@ -342,9 +342,13 @@ target_include_directories(test_httpupload PRIVATE
 target_link_libraries(test_httpupload PRIVATE GTest::gtest_main)
 
 # ── test_ota (OtaServiceImpl HTTP download + CRC + meta + flag) ──────────────
+# OTA_IMPL_SRC lets a control run compile the same tests against another
+# OtaServiceImpl.cpp (e.g. the pre-signature version from origin/main).
+set(OTA_IMPL_SRC ${F103_SVC_IMPL}/OtaServiceImpl.cpp CACHE FILEPATH "OtaServiceImpl under test")
 add_executable(test_ota
     test_ota.cpp
-    ${F103_SVC_IMPL}/OtaServiceImpl.cpp
+    ${OTA_IMPL_SRC}
+    ${SHARED_SRC}/uECC.c
     ${MOCKS_DIR}/test_hal_stub.cpp
     ${MOCKS_DIR}/ff_host_stub.cpp
     ${MOCKS_DIR}/Esp8266_stub.cpp

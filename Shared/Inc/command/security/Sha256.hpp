@@ -89,7 +89,8 @@ public:
         return true;
     }
 
-private:
+    // ─── Streaming SHA-256 (init → update* → final) ───────────────────
+
     struct Context {
         uint32_t state[8];
         uint8_t  buffer[BLOCK_SIZE];
@@ -147,6 +148,8 @@ private:
             out[i * 4 + 3] = (uint8_t)(ctx.state[i]);
         }
     }
+
+private:
 
     // ─── SHA-256 block transform ────────────────────────────────────────
 

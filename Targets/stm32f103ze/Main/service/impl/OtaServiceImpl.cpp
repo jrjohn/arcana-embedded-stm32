@@ -3,18 +3,27 @@
  * @brief OTA firmware download via ESP8266 HTTP GET → SD card → CRC → flag → reset
  *
  * Flow:
- * 1. SSL/TLS connect to server
- * 2. HTTPS GET firmware binary
+ * 1. SSL/TLS connect to server (ESP8266 AT firmware does NOT verify the
+ *    server certificate — transport is encrypted but not authenticated)
+ * 2. HTTPS GET signed firmware (image || 128-byte trailer, FirmwareSignature.hpp)
  * 3. Stream +IPD data → f_write to firmware.bin on SD
- * 4. CRC-32 verify entire file
- * 5. Write ota_meta.bin
- * 6. Set BKP DR2/DR3 OTA flag
- * 7. NVIC_SystemReset()
+ * 4. Optional transport CRC-32 of the whole download (0 = skip)
+ * 5. Verify firmware-key ECDSA signature, board and version; truncate the trailer
+ *    so firmware.bin is the bare image the bootloader flashes
+ * 6. Write ota_meta.bin (fw_size / crc32 of the verified image)
+ * 7. Set BKP DR2/DR3 OTA flag
+ * 8. NVIC_SystemReset()
+ *
+ * Authenticity therefore rests on the signature, not on the TLS channel.
  */
 
 #include "OtaServiceImpl.hpp"
 #include "ota_header.h"
 #include "Crc32.hpp"
+#include "FirmwareKey.hpp"
+#include "FirmwareSignature.hpp"
+#include "FirmwareVersion.hpp"
+#include "Sha256.hpp"
 #include "ff.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -25,6 +34,16 @@
 #include <cstdio>
 
 namespace arcana {
+
+namespace {
+constexpr uint32_t kRunningVersion = ota::parseVersion(kFirmwareVersionString);
+static_assert(kRunningVersion != 0, "kFirmwareVersionString must be MAJOR.MINOR.PATCH");
+#ifdef ARCANA_OTA_ALLOW_DOWNGRADE
+constexpr bool kAllowDowngrade = true;   // development builds only — never in a release
+#else
+constexpr bool kAllowDowngrade = false;
+#endif
+} // namespace
 
 OtaServiceImpl::OtaServiceImpl()
     : mProgress(0)
@@ -43,6 +62,9 @@ bool OtaServiceImpl::startUpdate(const char* host, uint16_t port,
 {
     if (!input.esp) return false;
     if (mActive) return false;
+    /* expectedSize is the signed download (image + trailer) and bounds the receive loop. */
+    if (expectedSize <= ota::kTrailerSize || expectedSize > APP_FLASH_SIZE + ota::kTrailerSize)
+        return false;
 
     mActive = true;
     mProgress = 0;
@@ -67,21 +89,31 @@ bool OtaServiceImpl::startUpdate(const char* host, uint16_t port,
 
     input.esp->setIpdPassthrough(false);
 
-    /* 3. Verify CRC */
-    if (!verifyCrc(expectedCrc32, expectedSize)) {
+    /* 3. Optional transport CRC of the whole download. Not a security check. */
+    if (expectedCrc32 != 0 && !verifyCrc(expectedCrc32, expectedSize)) {
         LOG_E(ats::ErrorSource::Ota, evt::OTA_VERIFY_FAIL, expectedCrc32);
         mActive = false;
         return false;
     }
 
-    /* 4. Write ota_meta.bin */
-    if (!writeOtaMeta(expectedSize, expectedCrc32, "ota")) {
+    /* 4. Signature + board + version, then strip the trailer. Nothing that
+     *    makes the bootloader flash the file happens before this passes. */
+    uint32_t imageLen = 0;
+    uint32_t imageCrc = 0;
+    if (!verifySignature(expectedSize, imageLen, imageCrc)) {
+        f_unlink(OTA_FW_FILENAME);
+        mActive = false;
+        return false;
+    }
+
+    /* 5. Write ota_meta.bin */
+    if (!writeOtaMeta(imageLen, imageCrc, kFirmwareVersionString)) {
         LOG_E(ats::ErrorSource::Ota, evt::OTA_META_FAIL);
         mActive = false;
         return false;
     }
 
-    /* 5. Set OTA flag + reset */
+    /* 6. Set OTA flag + reset */
     LOG_I(ats::ErrorSource::Ota, evt::OTA_RESETTING);
     setOtaFlag();
 
@@ -303,6 +335,66 @@ bool OtaServiceImpl::verifyCrc(uint32_t expectedCrc32, uint32_t fileSize)
     LOG_I(ats::ErrorSource::Ota, evt::OTA_CRC_RESULT, crc);
 
     return (crc == expectedCrc32);
+}
+
+/* ---- Signature verification of the downloaded file ---- */
+bool OtaServiceImpl::verifySignature(uint32_t fileSize, uint32_t& imageLen, uint32_t& imageCrc)
+{
+    if (fileSize <= ota::kTrailerSize) return false;
+    imageLen = fileSize - ota::kTrailerSize;
+
+    FIL f;
+    if (f_open(&f, OTA_FW_FILENAME, FA_READ | FA_WRITE) != FR_OK) return false;
+    uint32_t onDisk = (uint32_t)f_size(&f);
+    if (onDisk != fileSize) {
+        f_close(&f);
+        LOG_E(ats::ErrorSource::Ota, evt::OTA_SIG_FAIL, onDisk);
+        return false;
+    }
+
+    crypto::Sha256::Context sha;
+    crypto::Sha256::init(sha);
+    uint32_t crc = 0xFFFFFFFF;
+    uint8_t buf[256];
+    uint32_t total = 0;
+    while (total < imageLen) {
+        UINT br;
+        uint32_t chunk = imageLen - total;
+        if (chunk > sizeof(buf)) chunk = sizeof(buf);
+        if (f_read(&f, buf, chunk, &br) != FR_OK || br == 0) break;
+        crypto::Sha256::update(sha, buf, br);
+        crc = crc32_calc(crc, buf, br);
+        total += br;
+    }
+    uint8_t digest[32];
+    crypto::Sha256::final(sha, digest);
+
+    uint8_t trailer[ota::kTrailerSize];
+    UINT br = 0;
+    if (total != imageLen || f_read(&f, trailer, sizeof(trailer), &br) != FR_OK ||
+        br != sizeof(trailer)) {
+        f_close(&f);
+        LOG_E(ats::ErrorSource::Ota, evt::OTA_SIG_FAIL, total);
+        return false;
+    }
+
+    ota::VerifyResult r = ota::checkTrailer(trailer, digest, imageLen, mTrustAnchor,
+                                            ota::kBoardId, kRunningVersion, kAllowDowngrade);
+    if (r != ota::VerifyResult::Ok) {
+        f_close(&f);
+        if (r == ota::VerifyResult::Downgrade) {
+            LOG_E(ats::ErrorSource::Ota, evt::OTA_DOWNGRADE, ota::trailerVersion(trailer));
+        } else {
+            LOG_E(ats::ErrorSource::Ota, evt::OTA_SIG_FAIL, (uint32_t)r);
+        }
+        return false;
+    }
+
+    /* Bootloader flashes f_size(firmware.bin): drop the trailer. */
+    bool ok = f_lseek(&f, imageLen) == FR_OK && f_truncate(&f) == FR_OK;
+    f_close(&f);
+    imageCrc = ~crc;
+    return ok;
 }
 
 /* ---- Write ota_meta.bin ---- */

@@ -213,6 +213,8 @@ static const uint16_t OTA_CRC_RESULT        = 0x0A1D;
 static const uint16_t OTA_META_FAIL         = 0x0A1E;
 static const uint16_t OTA_FLAG_SET          = 0x0A1F;
 static const uint16_t OTA_RESETTING         = 0x0A20;
+static const uint16_t OTA_SIG_FAIL          = 0x0A21;  // signature / board / hash rejected
+static const uint16_t OTA_DOWNGRADE         = 0x0A22;  // version not newer than running
 
 // ---------------------------------------------------------------------------
 // CMD  (0x0B00 - 0x0BFF)

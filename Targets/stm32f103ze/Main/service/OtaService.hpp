@@ -7,8 +7,10 @@ namespace arcana {
 /**
  * @brief OTA firmware update service interface
  *
- * Downloads firmware from HTTP server via ESP8266,
- * writes to SD card, verifies CRC-32, sets OTA flag, and resets.
+ * Downloads a signed firmware image via ESP8266 (AT+CIPSTART "SSL"; the AT
+ * firmware does not verify the server certificate), writes it to SD card,
+ * verifies the firmware-key ECDSA signature, board id and version
+ * (core/FirmwareSignature.hpp), then sets the OTA flag and resets.
  */
 class OtaService {
 public:
@@ -17,10 +19,11 @@ public:
     /**
      * @brief Start OTA update (blocks until complete or failed)
      * @param host  Server hostname/IP
-     * @param port  Server port (typically 80)
-     * @param path  HTTP path (e.g. "/firmware.bin")
-     * @param expectedSize  Expected firmware size in bytes
-     * @param expectedCrc32 Expected CRC-32 (IEEE) of firmware
+     * @param port  Server port (typically 443)
+     * @param path  HTTP path of the signed image (e.g. "/firmware.signed.bin")
+     * @param expectedSize  Size of the signed download (image + 128-byte trailer)
+     * @param expectedCrc32 CRC-32 (IEEE) of the download; 0 skips only the CRC,
+     *                      never the signature / version checks
      * @return true if download + verify succeeded and system will reset
      */
     virtual bool startUpdate(const char* host, uint16_t port,
