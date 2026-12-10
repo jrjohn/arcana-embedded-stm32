@@ -27,6 +27,13 @@
 
 #include "OtaServiceImpl.hpp"
 #include "Esp8266.hpp"
+#include "FirmwareSignature.hpp"
+#include "FirmwareVersion.hpp"
+#include "CompanyKey.hpp"
+#include "Sha256.hpp"
+#include "uECC.h"
+#include <cstdlib>
+#include <string>
 
 namespace arcana {
 
@@ -49,6 +56,7 @@ struct OtaServiceTestAccess {
     static void setOtaFlag(OtaServiceImpl& s) { s.setOtaFlag(); }
     static volatile uint8_t& progress(OtaServiceImpl& s) { return s.mProgress; }
     static volatile bool&    active(OtaServiceImpl& s)    { return s.mActive; }
+    static void setTrustAnchor(OtaServiceImpl& s, const uint8_t* k) { s.mTrustAnchor = k; }
 };
 
 } // namespace arcana
@@ -70,6 +78,7 @@ void resetEnvironment() {
     OtaServiceTestAccess::progress(s) = 0;
     OtaServiceTestAccess::active(s)   = false;
     s.input.esp = &Esp8266::getInstance();
+    OtaServiceTestAccess::setTrustAnchor(s, arcana::crypto::kCompanyPub);
 }
 
 /* Build a "firmware.bin"-style payload, write it to the in-memory FatFs,
@@ -358,45 +367,212 @@ TEST(OtaStartUpdate, ReceiveFailureRollsBackEsp) {
     EXPECT_FALSE(ota().isActive());
 }
 
-TEST(OtaStartUpdate, VerifyFailureLeavesActiveFalse) {
-    /* httpGet OK, receive a 4-byte body that lands on disk, then verifyCrc
-     * fails because we lie about the expected CRC. */
-    resetEnvironment();
-    auto& esp = Esp8266::getInstance();
-    /* httpGet */
-    esp.pushResponse("OK");
-    esp.pushResponse("OK");
-    esp.pushResponse(">");
-    esp.pushResponse("");
-    esp.pushResponse("SEND OK");
-    /* receive: one +IPD with 4 body bytes */
-    esp.pushResponse("+IPD,50:HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nDATA");
 
-    EXPECT_FALSE(ota().startUpdate("h", 443, "/f", 4, /*wrong crc*/ 0xDEADBEEF));
-    EXPECT_FALSE(ota().isActive());
+// ── Signed image gate ──────────────────────────────────────────────────────
+//
+// Control run: configure with -DOTA_IMPL_SRC=<origin/main OtaServiceImpl.cpp>. The old
+// code accepts on CRC alone, so AcceptsSignedNewerImage passes and every Rejects* test
+// fails — proof the tests see the hole the fix closes.
+
+namespace {
+
+int testRng(uint8_t* dest, unsigned size) {
+    for (unsigned i = 0; i < size; ++i) dest[i] = (uint8_t)(std::rand() & 0xFF);
+    return 1;
 }
 
-TEST(OtaStartUpdate, FullSuccessHitsResetPath) {
-    /* End-to-end: httpGet OK, receiveToFile populates firmware.bin with
-     * known bytes, verifyCrc matches, writeOtaMeta succeeds, setOtaFlag +
-     * NVIC_SystemReset (no-op stub). startUpdate's "return true" line is
-     * marked "Never reached" in production but on host we DO fall through. */
-    resetEnvironment();
+struct TestSigner {
+    uint8_t pub[64];
+    uint8_t priv[32];
+    explicit TestSigner(unsigned seed) {
+        std::srand(seed);
+        uECC_set_rng(&testRng);
+        uECC_make_key(pub, priv, uECC_secp256r1());
+    }
+    // Same layout as tools/sign_firmware.py.
+    std::string sign(const std::string& image, uint32_t version,
+                     const char* board = arcana::ota::kBoardId) const {
+        uint8_t t[128] = {};
+        std::memcpy(t, arcana::ota::kTrailerMagic, 8);
+        for (int i = 0; i < 4; ++i) t[8 + i] = (uint8_t)(version >> (8 * i));
+        std::memcpy(t + 12, board, std::strlen(board));
+        uint32_t n = (uint32_t)image.size();
+        for (int i = 0; i < 4; ++i) t[28 + i] = (uint8_t)(n >> (8 * i));
+        arcana::crypto::Sha256::hash((const uint8_t*)image.data(), image.size(), t + 32);
+        uint8_t h[32];
+        arcana::crypto::Sha256::hash(t, 64, h);
+        uECC_set_rng(&testRng);
+        uECC_sign(priv, h, 32, t + 64, uECC_secp256r1());
+        return image + std::string((const char*)t, 128);
+    }
+};
+
+const TestSigner& trusted() { static TestSigner s(1234); return s; }
+const TestSigner& stranger() { static TestSigner s(9876); return s; }
+
+constexpr uint32_t kRunning = arcana::ota::parseVersion(arcana::kFirmwareVersionString);
+
+std::string sampleImage() {
+    std::string v(700, '\0');
+    for (size_t i = 0; i < v.size(); ++i) v[i] = (char)(i * 31 + 7);
+    return v;
+}
+
+uint32_t crcOf(const std::string& d) {
+    return ~crc32_calc(0xFFFFFFFF, (const uint8_t*)d.data(), (uint32_t)d.size());
+}
+
+// Queue an HTTPS GET + a 200 response carrying `body`, split into +IPD frames.
+void queueDownload(const std::string& body) {
     auto& esp = Esp8266::getInstance();
-    /* httpGet */
     esp.pushResponse("OK");
     esp.pushResponse("OK");
     esp.pushResponse(">");
     esp.pushResponse("");
     esp.pushResponse("SEND OK");
+    const std::string hdr = "HTTP/1.1 200 OK\r\nContent-Length: " +
+                            std::to_string(body.size()) + "\r\n\r\n";
+    size_t off = 0;
+    bool first = true;
+    while (off < body.size()) {
+        size_t n = std::min<size_t>(300, body.size() - off);
+        std::string payload = (first ? hdr : std::string()) + body.substr(off, n);
+        esp.pushResponse("+IPD," + std::to_string(payload.size()) + ":" + payload);
+        off += n;
+        first = false;
+    }
+}
 
-    /* receive: a single +IPD with body "ABCD" — we'll use the matching CRC */
-    const char* body = "ABCD";
-    uint32_t crc = ~crc32_calc(0xFFFFFFFF,
-                               reinterpret_cast<const uint8_t*>(body), 4);
-    esp.pushResponse("+IPD,50:HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nABCD");
+// true = device would set the OTA flag (bootloader flashes the file on next boot).
+bool deviceAccepts(const std::string& download, uint32_t expectedCrc,
+                   const uint8_t* anchor = trusted().pub) {
+    resetEnvironment();
+    OtaServiceTestAccess::setTrustAnchor(ota(), anchor);
+    BKP->DR2 = 0;
+    BKP->DR3 = 0;
+    queueDownload(download);
+    bool ok = ota().startUpdate("ota.example.com", 443, "/fw.signed.bin",
+                                (uint32_t)download.size(), expectedCrc);
+    bool flagged = BKP->DR2 == OTA_FLAG_DR2_VALUE && BKP->DR3 == OTA_FLAG_DR3_VALUE;
+    EXPECT_EQ(ok, flagged);
+    if (!ok) EXPECT_FALSE(ota().isActive());   // success ends in NVIC_SystemReset on target
+    return ok && flagged;
+}
 
-    /* The handler calls vTaskDelay(100) before NVIC_SystemReset; both are
-     * no-ops on host. The function returns true after the (no-op) reset. */
-    EXPECT_TRUE(ota().startUpdate("h", 443, "/f", 4, crc));
+} // namespace
+
+TEST(OtaSignedImage, AcceptsSignedNewerImage) {
+    auto img = trusted().sign(sampleImage(), kRunning + 1);
+    EXPECT_TRUE(deviceAccepts(img, crcOf(img)));
+}
+
+TEST(OtaSignedImage, AcceptedImageIsStrippedAndMetaMatchesBootloaderView) {
+    auto image = sampleImage();
+    ASSERT_TRUE(deviceAccepts(trusted().sign(image, kRunning + 1), 0));
+    FIL f;
+    ASSERT_EQ(f_open(&f, OTA_FW_FILENAME, FA_READ), FR_OK);
+    EXPECT_EQ(f_size(&f), image.size());       // trailer removed before the bootloader sees it
+    f_close(&f);
+    ota_meta_t meta;
+    UINT br = 0;
+    ASSERT_EQ(f_open(&f, OTA_META_FILENAME, FA_READ), FR_OK);
+    f_read(&f, &meta, sizeof(meta), &br);
+    f_close(&f);
+    EXPECT_EQ(meta.fw_size, image.size());
+    EXPECT_EQ(meta.crc32, crcOf(image));
+}
+
+TEST(OtaSignedImage, RejectsOneFlippedByte) {
+    auto img = trusted().sign(sampleImage(), kRunning + 1);
+    for (size_t pos : {size_t(0), size_t(350), img.size() - 129, img.size() - 100,
+                       img.size() - 1}) {
+        auto bad = img;
+        bad[pos] ^= 0x01;
+        EXPECT_FALSE(deviceAccepts(bad, crcOf(bad))) << "flipped byte at " << pos;
+    }
+}
+
+TEST(OtaSignedImage, RejectsUnsignedImage) {
+    auto raw = sampleImage();
+    EXPECT_FALSE(deviceAccepts(raw, crcOf(raw)));
+}
+
+TEST(OtaSignedImage, RejectsOtherKey) {
+    auto img = stranger().sign(sampleImage(), kRunning + 1);
+    EXPECT_FALSE(deviceAccepts(img, crcOf(img)));
+}
+
+TEST(OtaSignedImage, RejectsDowngradeAndSameVersion) {
+    auto older = trusted().sign(sampleImage(), kRunning - 1);
+    auto same = trusted().sign(sampleImage(), kRunning);
+    EXPECT_FALSE(deviceAccepts(older, crcOf(older)));
+    EXPECT_FALSE(deviceAccepts(same, crcOf(same)));
+}
+
+TEST(OtaSignedImage, CrcZeroStillVerifiesSignature) {
+    auto forged = stranger().sign(sampleImage(), kRunning + 1);
+    EXPECT_FALSE(deviceAccepts(forged, 0));
+    EXPECT_FALSE(deviceAccepts(sampleImage(), 0));
+}
+
+TEST(OtaSignedImage, RejectsOtherBoard) {
+    auto img = trusted().sign(sampleImage(), kRunning + 1, "esp32");
+    EXPECT_FALSE(deviceAccepts(img, crcOf(img)));
+}
+
+TEST(OtaSignedImage, ProductionAnchorIsCompanyKey) {
+    // A test-key image never passes on a real device.
+    auto img = trusted().sign(sampleImage(), kRunning + 1);
+    EXPECT_FALSE(deviceAccepts(img, 0, arcana::crypto::kCompanyPub));
+}
+
+TEST(OtaSignedImage, CheckTrailerEdgeCases) {
+    using namespace arcana::ota;
+    static_assert(parseVersion("1.2.7") == 1002007);
+    EXPECT_NE(kRunning, 0u);
+    EXPECT_EQ(parseVersion("1.2"), 0u);
+    EXPECT_EQ(parseVersion("1..2"), 0u);
+    EXPECT_EQ(parseVersion("1.1000.0"), 0u);
+    EXPECT_EQ(parseVersion("v1.2.7"), 0u);
+    EXPECT_EQ(parseVersion("1.2.7.1"), 0u);
+
+    auto image = sampleImage();
+    auto blob = trusted().sign(image, kRunning + 1);
+    const uint8_t* t = (const uint8_t*)blob.data() + image.size();
+    uint8_t d[32];
+    arcana::crypto::Sha256::hash((const uint8_t*)image.data(), image.size(), d);
+    EXPECT_EQ(checkTrailer(t, d, (uint32_t)image.size(), trusted().pub, kBoardId, kRunning, false),
+              VerifyResult::Ok);
+    EXPECT_EQ(checkTrailer(t, d, 1, trusted().pub, kBoardId, kRunning, false),
+              VerifyResult::LengthMismatch);
+    EXPECT_EQ(checkTrailer(t, d, (uint32_t)image.size(), trusted().pub, "a-board-name-too-long",
+                           kRunning, false), VerifyResult::BoardMismatch);
+    EXPECT_EQ(checkTrailer(t, d, (uint32_t)image.size(), nullptr, kBoardId, kRunning, false),
+              VerifyResult::BadSignature);
+    uint8_t wrong[32] = {};
+    EXPECT_EQ(checkTrailer(t, wrong, (uint32_t)image.size(), trusted().pub, kBoardId, kRunning,
+                           false), VerifyResult::HashMismatch);
+    // Development flag relaxes only the version check.
+    auto older = trusted().sign(image, kRunning - 1);
+    const uint8_t* to = (const uint8_t*)older.data() + image.size();
+    EXPECT_EQ(checkTrailer(to, d, (uint32_t)image.size(), trusted().pub, kBoardId, kRunning, true),
+              VerifyResult::Ok);
+    EXPECT_EQ(checkTrailer(to, d, (uint32_t)image.size(), stranger().pub, kBoardId, kRunning, true),
+              VerifyResult::BadSignature);
+}
+
+TEST(OtaSignedImage, RejectsSizeOutsideSignedRange) {
+    resetEnvironment();
+    EXPECT_FALSE(ota().startUpdate("h", 443, "/f", 128, 0));
+    EXPECT_FALSE(ota().startUpdate("h", 443, "/f", 0, 0));
+    EXPECT_FALSE(ota().startUpdate("h", 443, "/f", APP_FLASH_SIZE + 129, 0));
+}
+
+TEST(OtaSignedImage, TruncatedDownloadRejected) {
+    auto img = trusted().sign(sampleImage(), kRunning + 1);
+    resetEnvironment();
+    OtaServiceTestAccess::setTrustAnchor(ota(), trusted().pub);
+    queueDownload(img.substr(0, 400));
+    Esp8266::getInstance().pushResponse("CLOSED");
+    EXPECT_FALSE(ota().startUpdate("h", 443, "/f", (uint32_t)img.size(), 0));
 }
