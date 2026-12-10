@@ -5,8 +5,8 @@
   <img src=".github/badges/rtos-freertos-00a86b-a0b2fe1f.svg" alt="FreeRTOS">
   <img src=".github/badges/language-c-20-00599c-78428611.svg" alt="C++">
   <img src=".github/badges/license-mit-green-544c7119.svg" alt="License">
-  <img src=".github/badges/coverage-80-0-brightgreen-f96120d1.svg" alt="Coverage">
-  <img src=".github/badges/tests-42-passing-blue-700269d1.svg" alt="Tests">
+  <img src=".github/badges/coverage-67-8-lcov-20261210.svg" alt="Coverage (lcov line, 2026-12-10)">
+  <img src=".github/badges/tests-43-passing-20261210.svg" alt="Tests">
 </p>
 
 <h1 align="center">Arcana Embedded STM32</h1>
@@ -249,7 +249,7 @@ Ili9341Lcd ──► Ili9341Display ──► IDisplay* (g_display)
 
 - Cross-platform: PAL interfaces (IFilePort, ICipher, IMutex)
 - Multi-channel: up to 8 sensors per .ats file
-- 1kHz sustained writes, zero data loss
+- Designed for 1kHz writes (target rate; not measured in CI)
 - ChaCha20 encryption, CRC-32 integrity
 - Daily rotation + device.ats lifecycle DB
 
@@ -259,7 +259,7 @@ Ili9341Lcd ──► Ili9341Display ──► IDisplay* (g_display)
 
 ### Layered Architecture (aligned with arcana-embedded-esp32 + arcana-android `app/src/main/`)
 
-Restructured 2026-04-24 ([plan: cheerful-bubbling-moore.md](/Users/jrjohn/.claude/plans/cheerful-bubbling-moore.md)).
+Restructured 2026-04-24.
 Top-level `Main/` is PascalCase to match ST CubeMX siblings (`Core/`, `Drivers/`,
 `Middlewares/`); layered subdirs are lowercase per the ESP32/Android convention.
 
@@ -275,7 +275,7 @@ Targets/stm32f103ze/
 │   │   ├── CommandBridge.hpp           (shared command registry)
 │   │   └── impl/                       # Implementations
 │   │       ├── TimerServiceImpl, LcdServiceImpl, SensorServiceImpl
-│   │       ├── AtsStorageServiceImpl (1kHz TSDB)
+│   │       ├── AtsStorageServiceImpl (TSDB)
 │   │       ├── SdBenchmarkServiceImpl (SD mount/format)
 │   │       ├── CommandBridgeImpl, BleServiceImpl (HC-08)
 │   │       └── Wifi/Mqtt/Led/Light/SdStorage/IoServiceImpl
@@ -349,9 +349,9 @@ Shared/                                 # Cross-target library (.cpp auto-globbe
 | **Toast Overlay** | Centered repaint-on-top, auto-dismiss with full screen rebuild |
 | **LCD Dashboard** | Temperature, SD stats, MQTT status (ViewModel dirty), ECG waveform, clock |
 | **ECG Waveform** | 250Hz sweep display, synthetic Lead II, 8px margin scaling |
-| **SD Storage** | exFAT, auto-format on corruption, 1kHz sustained writes |
+| **SD Storage** | exFAT, auto-format on corruption |
 | **ArcanaTS** | Daily .ats rotation, device.ats lifecycle, ChaCha20 encrypted |
-| **SDIO Recovery** | Proactive reinit every 200 writes + reactive on failure |
+| **SDIO Recovery** | Reactive SDIO reinit + retry on disk error; one proactive reinit before DB recovery |
 | **Event-Driven LCD** | xTaskNotify render (no timer polling), dirty flag optimization |
 | **BLE 4.0** | HC-08 transparent UART, ChaCha20 encrypted sensor push (sid=0x20) + FrameCodec commands |
 | **Frame Reassembly** | FrameAssembler state machine handles BLE MTU=20 fragmentation + concatenation |
@@ -384,26 +384,28 @@ Device                                    Server
 
 | Layer | Protection |
 |-------|-----------|
-| Transport | TLS/SSL (MQTT 8883, HTTPS registration, OTA, upload) |
+| Transport | TLS/SSL (MQTT 8883, HTTPS registration, OTA, upload) — ESP8266 `AT+CIPSTART="SSL"` does **not** verify the server certificate; registration authenticity comes from the ECDSA check below |
 | Sensor data | ChaCha20 + comm_key (rotates on re-register) |
 | Commands | ChaCha20 + HMAC-SHA256 + session key (BLE and MQTT share identical path) |
 | BLE | Session gate — ECDH required before any communication |
-| Key exchange | ECDH P-256 via micro-ecc (zero mbedtls, 41B/session, ~600B stack) |
-| Server auth | ECDSA signature on server_pub (company private key) |
-| Key storage | Device: flash KeyStore (RDP protected). Server: DB has zero secrets |
+| Key exchange | ECDH P-256 via micro-ecc (BLE/MQTT session path has no mbedtls; registration HKDF/HMAC uses mbedtls md+sha256) |
+| Server auth | ECDSA signature on server_pub (company private key), verified on-device with `uECC_verify`; bad signature rejects registration |
+| Key storage | Device: flash KeyStore (A/B key pages, CRC-32 checked). RDP Level 1 must be set at provisioning — this repo does not set it |
 | Logging | Structured LOG_* macros → Serial + ATS file + Syslog (no operational detail in UDP) |
 
 ### F103 Build Output
 
+Measured 2026-12-10 with `arm-none-eabi-size` from `Dockerfile.ci` (Release, CI placeholder credentials):
+
 ```
    text    data     bss     dec     hex  filename
- 177268     360   65128  242756   3b444  arcana-embedded-f103.elf
+ 196668    1628   54032  252328   3d9a8  arcana-f103.elf
 ```
 
 | Resource | Used | Total | % |
 |----------|------|-------|---|
-| Flash | 173KB | 512KB | 34% |
-| RAM (bss+data) | 64KB | 64KB | 99% |
+| Flash (text+data) | 194KB | 512KB | 38% |
+| RAM (bss+data) | 54KB | 64KB | 85% |
 
 ---
 
@@ -413,16 +415,13 @@ Device                                    Server
 
 | Metric | Value |
 |--------|-------|
-| **Coverage** | 80.0% |
-| **Bugs** | 0 |
-| **Vulnerabilities** | 0 |
-| **Code Smells** | 0 |
-| **Duplications** | 0.0% |
-| **Lines of Code** | 1.3K (analyzed) |
+| **Coverage** | 67.8% lines / 76.1% functions — lcov over all instrumented sources, `Dockerfile.test`, measured 2026-12-10 |
+
+Bugs / vulnerabilities / code smells / duplication are reported per build on the SonarQube dashboard (CI only); no fixed numbers are claimed here.
 
 ### Test Suite
 
-42 test executables, Google Test v1.14.0, all running on host (x86/ARM64):
+43 test executables (ctest, 43/43 passing on 2026-12-10), Google Test v1.14.0, all running on host (x86/ARM64):
 
 | Test | Covers |
 |------|--------|
@@ -533,7 +532,7 @@ Firmware was rebuilt clean between every phase; all 42 host tests stayed green e
 | **AppContainer wiring** | Explicit wireServices() + wireViews() in `Main/AppContainer.cpp` — all bindings visible |
 | **SD self-healing** | Auto-format corrupt FS, 3 retries with SDIO HAL reinit |
 | **SDIO proactive reinit** | Every 200 polling writes prevents bus degradation |
-| **1kHz zero-fail writes** | ArcanaTS + periodic flush + SDIO recovery = sustained throughput |
+| **Resilient SD writes** | ArcanaTS + periodic flush + SDIO recovery (1kHz is the design target, not measured in CI) |
 | **Display Abstraction** | IDisplay interface + Adapter — swap LCD hardware without changing Views |
 | **Feature-flagged Widgets** | 9 headers, compile-time on/off — zero Flash/RAM when disabled |
 | **Toast repaint-on-top** | Correct tradeoff for ILI9341 without framebuffer (150KB > 64KB RAM) |
@@ -619,7 +618,7 @@ penalty was over-weighted). Other dimensions untouched by the rename.
 - [x] Observable Pattern + Command Pattern + Wire Protocol (F051)
 - [x] Multi-target mono-repo (F051 + F103)
 - [x] 3.2" LCD MVVM dashboard with ECG waveform
-- [x] ArcanaTS v2 time-series database (1kHz, ChaCha20)
+- [x] ArcanaTS v2 time-series database (ChaCha20)
 - [x] SD card auto-format + SDIO self-healing
 - [x] Role-based MVVM directory structure
 - [x] Proper MVVM wiring (View → ViewModel → Service)
@@ -634,22 +633,21 @@ penalty was over-weighted). Other dimensions untouched by the rename.
 - [x] BLE session gate (ECDH required before communication)
 - [x] TLS everywhere (OTA, upload, registration)
 - [x] Registration-embedded ECDH key exchange (micro-ecc uECC P-256)
-- [x] ECDSA server authentication (company private key signing)
+- [x] ECDSA server authentication (company private key signing, verified on-device)
 - [x] Server device_token table (key rotation on re-register)
 - [x] Syslog info leak mitigation (event codes only, no params)
 - [x] ECG decoupled via EcgSampleCallback (Service → callback → Controller → View)
 - [x] BLE sensor push encrypted (ChaCha20 FrameCodec sid=0x20, replaces plain JSON)
-- [x] Unified BLE/MQTT crypto (zero mbedtls — uECC+ChaCha20+HMAC-SHA256, 41B/session)
+- [x] Unified BLE/MQTT crypto (no mbedtls on the session path — uECC+ChaCha20+HMAC-SHA256)
 - [x] Node.js BLE test tools (ble-cmd-test, ble-sensor-monitor)
 - [x] Upgrade C++ standard to C++20
 - [ ] Enable MutexDisplay (needs RAM optimization elsewhere)
-- [ ] Device-side ECDSA verification (currently server-side only, needs more stack)
 - [ ] arcana-android BLE integration (sensor dashboard)
 - [ ] Real ADS1298 SPI ECG (replace synthetic LUT)
 - [ ] ECG Observable on AtsStorageService.output (full pub/sub decoupling)
 - [ ] SettingsView / ChartView (multi-view navigation with ViewManager)
 - [ ] XPT2046 touch driver + GestureDetector
-- [x] Host-side unit tests (42 suites, 80.0% coverage, Jenkins CI/CD + SonarQube)
+- [x] Host-side unit tests (43 suites, 67.8% lcov line coverage on 2026-12-10, Jenkins CI/CD + SonarQube)
 - [ ] BLE baud upgrade (9600 → 115200 for ECG streaming)
 - [ ] Multi-key COMPANY_PRIV (per-customer isolation)
 - [ ] comm_key auto-expiry + periodic re-register

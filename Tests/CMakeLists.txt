@@ -184,6 +184,11 @@ add_executable(test_crc32 test_crc32.cpp)
 target_include_directories(test_crc32 PRIVATE ${COMMON_INCS})
 target_link_libraries(test_crc32 PRIVATE GTest::gtest_main)
 
+# ── test_keystore ────────────────────────────────────────────────────────────
+add_executable(test_keystore test_keystore.cpp)
+target_include_directories(test_keystore PRIVATE ${COMMON_INCS})
+target_link_libraries(test_keystore PRIVATE GTest::gtest_main)
+
 # ── test_frame_assembler ─────────────────────────────────────────────────────
 add_executable(test_frame_assembler test_frame_assembler.cpp)
 target_include_directories(test_frame_assembler PRIVATE ${COMMON_INCS})
@@ -682,3 +687,4 @@ add_test(NAME test_hc08ble_driver    COMMAND test_hc08ble_driver)
 add_test(NAME test_esp8266_driver    COMMAND test_esp8266_driver)
 add_test(NAME test_esp_flasher       COMMAND test_esp_flasher)
 add_test(NAME test_i2c_drivers       COMMAND test_i2c_drivers)
+add_test(NAME test_keystore          COMMAND test_keystore)
