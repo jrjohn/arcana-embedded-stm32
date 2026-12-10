@@ -8,7 +8,7 @@
  * 2. HTTPS GET signed firmware (image || 128-byte trailer, FirmwareSignature.hpp)
  * 3. Stream +IPD data → f_write to firmware.bin on SD
  * 4. Optional transport CRC-32 of the whole download (0 = skip)
- * 5. Verify company ECDSA signature, board and version; truncate the trailer
+ * 5. Verify firmware-key ECDSA signature, board and version; truncate the trailer
  *    so firmware.bin is the bare image the bootloader flashes
  * 6. Write ota_meta.bin (fw_size / crc32 of the verified image)
  * 7. Set BKP DR2/DR3 OTA flag
@@ -20,7 +20,7 @@
 #include "OtaServiceImpl.hpp"
 #include "ota_header.h"
 #include "Crc32.hpp"
-#include "CompanyKey.hpp"
+#include "FirmwareKey.hpp"
 #include "FirmwareSignature.hpp"
 #include "FirmwareVersion.hpp"
 #include "Sha256.hpp"

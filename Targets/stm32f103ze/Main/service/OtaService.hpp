@@ -9,7 +9,7 @@ namespace arcana {
  *
  * Downloads a signed firmware image via ESP8266 (AT+CIPSTART "SSL"; the AT
  * firmware does not verify the server certificate), writes it to SD card,
- * verifies the company ECDSA signature, board id and version
+ * verifies the firmware-key ECDSA signature, board id and version
  * (core/FirmwareSignature.hpp), then sets the OTA flag and resets.
  */
 class OtaService {

@@ -11,7 +11,7 @@ Output = image || 128-byte trailer (little-endian):
    32   32  sha256     SHA-256(image)
    64   64  signature  ECDSA-P256 raw r||s over SHA-256(trailer[0:64])
 
-The device verifies with the company public key (CompanyKey.hpp) before it switches
+The device verifies with kFirmwarePub (FirmwareKey.hpp) — never kCompanyPub — before it switches
 the boot partition, and refuses versions not newer than the running firmware.
 
 The private key is NEVER stored in this repository. It is read from

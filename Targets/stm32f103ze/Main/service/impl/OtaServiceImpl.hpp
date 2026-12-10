@@ -2,7 +2,7 @@
 
 #include "OtaService.hpp"
 #include "Esp8266.hpp"
-#include "CompanyKey.hpp"
+#include "FirmwareKey.hpp"
 
 namespace arcana {
 
@@ -35,8 +35,9 @@ private:
     void setOtaFlag();
 
     // Trust anchor for image signatures. Only the host test fixture repoints it
-    // (to a test key); production always uses kCompanyPub.
-    const uint8_t* mTrustAnchor = crypto::kCompanyPub;
+    // (to a test key); production always uses kFirmwarePub
+    // (never kCompanyPub, which is only for registration responses).
+    const uint8_t* mTrustAnchor = crypto::kFirmwarePub;
 
     volatile uint8_t mProgress;
     volatile bool mActive;

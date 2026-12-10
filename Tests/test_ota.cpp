@@ -30,8 +30,10 @@
 #include "FirmwareSignature.hpp"
 #include "FirmwareVersion.hpp"
 #include "CompanyKey.hpp"
+#include "FirmwareKey.hpp"
 #include "Sha256.hpp"
 #include "uECC.h"
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 
@@ -57,6 +59,7 @@ struct OtaServiceTestAccess {
     static volatile uint8_t& progress(OtaServiceImpl& s) { return s.mProgress; }
     static volatile bool&    active(OtaServiceImpl& s)    { return s.mActive; }
     static void setTrustAnchor(OtaServiceImpl& s, const uint8_t* k) { s.mTrustAnchor = k; }
+    static const uint8_t* trustAnchor(OtaServiceImpl& s) { return s.mTrustAnchor; }
 };
 
 } // namespace arcana
@@ -78,7 +81,7 @@ void resetEnvironment() {
     OtaServiceTestAccess::progress(s) = 0;
     OtaServiceTestAccess::active(s)   = false;
     s.input.esp = &Esp8266::getInstance();
-    OtaServiceTestAccess::setTrustAnchor(s, arcana::crypto::kCompanyPub);
+    OtaServiceTestAccess::setTrustAnchor(s, arcana::crypto::kFirmwarePub);
 }
 
 /* Build a "firmware.bin"-style payload, write it to the in-memory FatFs,
@@ -520,10 +523,36 @@ TEST(OtaSignedImage, RejectsOtherBoard) {
     EXPECT_FALSE(deviceAccepts(img, crcOf(img)));
 }
 
-TEST(OtaSignedImage, ProductionAnchorIsCompanyKey) {
+TEST(OtaSignedImage, ProductionAnchorIsFirmwareKey) {
     // A test-key image never passes on a real device.
     auto img = trusted().sign(sampleImage(), kRunning + 1);
-    EXPECT_FALSE(deviceAccepts(img, 0, arcana::crypto::kCompanyPub));
+    EXPECT_FALSE(deviceAccepts(img, 0, arcana::crypto::kFirmwarePub));
+}
+
+TEST(OtaSignedImage, DefaultAnchorIsFirmwarePubNotCompanyPub) {
+    resetEnvironment();
+    OtaServiceImpl& s = ota();
+    (void)s;
+    const char* hex =
+        "abda1506a810be9c451abe95feecdaf467fe61d77909aa232a50cf8a397a5d1c"
+        "931a613f7c1dba268e64f4407ec0bbca5a079482edce14308a4c81a8392455b2";
+    for (int i = 0; i < 64; ++i) {
+        unsigned v = 0;
+        std::sscanf(hex + 2 * i, "%2x", &v);
+        EXPECT_EQ(arcana::crypto::kFirmwarePub[i], (uint8_t)v) << "byte " << i;
+    }
+    EXPECT_NE(std::memcmp(arcana::crypto::kFirmwarePub, arcana::crypto::kCompanyPub, 64), 0);
+    EXPECT_EQ(OtaServiceTestAccess::trustAnchor(OtaServiceImpl::getInstance()),
+              arcana::crypto::kFirmwarePub);
+}
+
+TEST(OtaSignedImage, ImageSignedWithCompanyKeyIsRejected) {
+    // Registration (company) key and firmware key are separate: an image signed by the
+    // company test key must not pass the firmware anchor.
+    static TestSigner companyTest(4242);
+    auto img = companyTest.sign(sampleImage(), kRunning + 1);
+    EXPECT_FALSE(deviceAccepts(img, crcOf(img), trusted().pub));
+    EXPECT_TRUE(deviceAccepts(img, crcOf(img), companyTest.pub));   // control: image is valid
 }
 
 TEST(OtaSignedImage, CheckTrailerEdgeCases) {
