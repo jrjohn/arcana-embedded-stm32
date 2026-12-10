@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.8](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.7...v1.2.8) (2026-12-10)
+
+
+### Bug Fixes
+
+* **ota:** OTA 加上韌體簽章驗證 ([#51](https://github.com/jrjohn/arcana-embedded-stm32/issues/51)) ([74371a3](https://github.com/jrjohn/arcana-embedded-stm32/commit/74371a3102776377890808e872165b80ae8595fa))
+
 ## [1.2.7](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.6...v1.2.7) (2026-12-10)
 
 
