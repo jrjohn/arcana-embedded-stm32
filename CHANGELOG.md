@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.12](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.11...v1.2.12) (2026-12-22)
+
+
+### Bug Fixes
+
+* **deps:** update dependency jrjohn/arcana-arch-qube to v0.7.7 ([#61](https://github.com/jrjohn/arcana-embedded-stm32/issues/61)) ([cb586c3](https://github.com/jrjohn/arcana-embedded-stm32/commit/cb586c348bea17510e6c4b396bfa9e764344ed7d))
+
 ## [1.2.11](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.10...v1.2.11) (2026-12-21)
 
 
