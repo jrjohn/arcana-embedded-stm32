@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.12...v2.0.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **command:** require a session for commands, separate nonces per direction ([#63](https://github.com/jrjohn/arcana-embedded-stm32/issues/63))
+
+### Bug Fixes
+
+* **command:** require a session for commands, separate nonces per direction ([#63](https://github.com/jrjohn/arcana-embedded-stm32/issues/63)) ([38e7bb4](https://github.com/jrjohn/arcana-embedded-stm32/commit/38e7bb4e916349accbdb69fb0e5c20f0183d7738))
+
 ## [1.2.12](https://github.com/jrjohn/arcana-embedded-stm32/compare/v1.2.11...v1.2.12) (2026-12-22)
 
 
