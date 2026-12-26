@@ -7,9 +7,9 @@
 
 namespace arcana {
 
-bool HwRandom::fill(uint8_t* dest, uint16_t size) {
-    static uint8_t sState[crypto::Sha256::HASH_SIZE] = {};
+uint8_t HwRandom::sState[32] = {};
 
+bool HwRandom::fill(uint8_t* dest, uint16_t size) {
     crypto::Sha256::Context ctx;
     crypto::Sha256::init(ctx);
     crypto::Sha256::update(ctx, sState, sizeof(sState));

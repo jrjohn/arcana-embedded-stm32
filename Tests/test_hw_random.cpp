@@ -12,6 +12,12 @@ using arcana::SensorNonce;
 
 extern int g_test_adc_noise;
 
+namespace arcana {
+struct HwRandomTestAccess {
+    static void powerOn() { std::fill(HwRandom::sState, HwRandom::sState + 32, 0); }
+};
+}
+
 namespace {
 struct HwRandomTest : ::testing::Test {
     void TearDown() override { g_test_adc_noise = 1; }
@@ -32,6 +38,16 @@ TEST_F(HwRandomTest, EveryCallGivesOtherBytes) {
         Nonce v(32);
         ASSERT_TRUE(HwRandom::fill(v.data(), 32));
         EXPECT_TRUE(seen.insert(v).second);
+    }
+}
+
+TEST_F(HwRandomTest, EveryPowerOnGivesOtherBytes) {
+    std::set<Nonce> seen;       // UID, timers and state are the same each time
+    for (int boot = 0; boot < 20; ++boot) {
+        arcana::HwRandomTestAccess::powerOn();
+        Nonce v(32);
+        ASSERT_TRUE(HwRandom::fill(v.data(), 32));
+        EXPECT_TRUE(seen.insert(v).second) << "boot " << boot;
     }
 }
 

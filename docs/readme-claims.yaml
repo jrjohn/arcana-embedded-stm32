@@ -87,7 +87,7 @@ claims:
   - id: random-numbers
     readme: "hashes 1024 ADC noise samples per request"
     wired: [HwRandom, AdcNoise]
-    tests: [EveryCallGivesOtherBytes, StuckOrDeadNoiseSourceGivesNoKey, RefusedWhenTheNoiseSourceIsStuck]
+    tests: [EveryCallGivesOtherBytes, EveryPowerOnGivesOtherBytes, StuckOrDeadNoiseSourceGivesNoKey, RefusedWhenTheNoiseSourceIsStuck]
   - id: mqtt-command-response
     readme: "the 109-byte key exchange response) fits"
     wired: [MqttServiceImpl]
@@ -103,6 +103,10 @@ claims:
       - SignatureFromOtherKeyRejected
       - TamperedServerPubRejected
       - ValidSignatureRegistersAndDerivesCommKey
+  - id: unprovisioned-board-warning
+    readme: "Device key of an unprovisioned board"
+    wired: [DeviceKey, isProvisioned]
+    tests: [ErasedFlashRejected, UnprovisionedFlagRejected]
   - id: key-storage
     readme: "flash KeyStore (A/B key pages, CRC-32 checked)"
     wired: [KeyStore]

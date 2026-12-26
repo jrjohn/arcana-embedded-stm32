@@ -25,6 +25,10 @@ public:
     static int uecc(uint8_t* dest, unsigned size) {
         return fill(dest, static_cast<uint16_t>(size)) ? 1 : 0;
     }
+
+private:
+    friend struct HwRandomTestAccess;
+    static uint8_t sState[32];
 };
 
 } // namespace arcana
