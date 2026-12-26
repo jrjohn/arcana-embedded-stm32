@@ -2,6 +2,7 @@
  * @file test_mqtt.cpp
  * @brief Smoke + AT-sequence coverage for MqttServiceImpl.cpp.
  */
+#include <set>
 #include <gtest/gtest.h>
 #include <cstring>
 #include <new>
@@ -764,6 +765,7 @@ TEST(MqttSensorStream, PublishesReadingsEncryptedWithTheCommKey) {
     m.temperature = -12.5f;
     m.accelX = 100; m.accelY = -200; m.accelZ = 1000;
     MqttServiceTestAccess::setLight(mqtt(), 4321, 77);
+    mqtt().init();   // draws the nonce salt
     auto& esp = Esp8266::getInstance();
     esp.pushResponse(">"); esp.pushResponse(""); esp.pushResponse("SEND OK");
     MqttServiceTestAccess::publishSensor(mqtt(), &m);
@@ -785,6 +787,23 @@ TEST(MqttSensorStream, PublishesReadingsEncryptedWithTheCommKey) {
     EXPECT_EQ(f[1], -125); EXPECT_EQ(f[2], 100); EXPECT_EQ(f[3], -200);
     EXPECT_EQ(f[4], 1000); EXPECT_EQ(f[5], 4321); EXPECT_EQ(f[6], 77);
     EXPECT_FALSE(testclient::contains(esp.sentData()[0], plain));
+}
+
+TEST(MqttSensorStream, NonceIsNotOnlyTheTick) {
+    std::set<Bytes> salts;
+    SensorDataModel m;
+    for (int boot = 0; boot < 3; ++boot) {
+        resetEnvironment();
+        mqtt().init();
+        auto& esp = Esp8266::getInstance();
+        esp.pushResponse(">"); esp.pushResponse(""); esp.pushResponse("SEND OK");
+        MqttServiceTestAccess::publishSensor(mqtt(), &m);
+        ASSERT_EQ(esp.sentData().size(), 1u);
+        Bytes payload;
+        uint8_t sid = 0;
+        ASSERT_TRUE(testclient::deframe(parsePublish(esp.sentData()[0]).payload, payload, sid));
+        EXPECT_TRUE(salts.insert(Bytes(payload.begin() + 4, payload.begin() + 12)).second) << "boot " << boot;
+    }
 }
 
 // ── Observer callbacks via init() ──────────────────────────────────────────

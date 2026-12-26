@@ -7,6 +7,7 @@
 #include "Commands.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
+#include "HwRandom.hpp"
 #include "uECC.h"
 #include <cstring>
 
@@ -41,33 +42,6 @@ static GetTemperatureCommand    sTempCmd;
 static GetAccelCommand          sAccelCmd;
 static GetLightCommand          sLightCmd;
 static SafeEjectCommand         sEjectCmd;
-
-// ---------------------------------------------------------------------------
-// ChaCha20 CSPRNG for uECC (same as RegistrationServiceImpl)
-// ---------------------------------------------------------------------------
-
-static int ueccRng(uint8_t* dest, unsigned size) {
-    uint8_t seed[32];
-    const uint32_t* uid = reinterpret_cast<const uint32_t*>(UID_BASE);
-    uint32_t* s = reinterpret_cast<uint32_t*>(seed);
-    for (int i = 0; i < 8; i++) {
-        s[i] = uid[i % 3] ^ SysTick->VAL ^ DWT->CYCCNT;
-        volatile uint32_t dummy = 0;
-        for (int j = 0; j < 10; j++) dummy += SysTick->VAL;
-        (void)dummy;
-    }
-
-    static uint32_t sRngCounter = 0;
-    uint8_t nonce[12] = {};
-    uint32_t tick = HAL_GetTick();
-    memcpy(nonce, &tick, 4);
-    memcpy(nonce + 4, &sRngCounter, 4);
-    sRngCounter++;
-
-    memset(dest, 0, size);
-    crypto::ChaCha20::crypt(seed, nonce, 0, dest, size);
-    return 1;
-}
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -154,7 +128,7 @@ bool CommandBridge::submitFrame(const uint8_t* data, uint16_t len,
 bool CommandBridge::handleKeyExchange(uint8_t source, const uint8_t* clientPub,
                                        uint8_t* serverPub, uint8_t* authTag) {
     const uECC_Curve_t* curve = uECC_secp256r1();
-    uECC_set_rng(ueccRng);
+    uECC_set_rng(HwRandom::uecc);
 
     // Generate server ephemeral keypair
     uint8_t serverPriv[32];

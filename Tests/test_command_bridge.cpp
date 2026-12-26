@@ -99,6 +99,8 @@ struct CommandBridgeTestAccess {
 
 } // namespace arcana
 
+extern int g_test_adc_noise;
+
 using arcana::CommandBridge;
 using arcana::CmdFrameItem;
 using arcana::ChaChaSession;
@@ -466,6 +468,20 @@ int clientRng(uint8_t* dest, unsigned size) {
     return 1;
 }
 } // anonymous namespace
+
+#ifndef ARCANA_CONTROL_OLD
+TEST(CommandBridgeKeyExchange, RefusedWhenTheNoiseSourceIsStuck) {
+    CommandBridge& b = CommandBridge::getInstance();
+    CommandBridgeTestAccess::resetSessions(b);
+    uECC_set_rng(clientRng);
+    uint8_t clientPriv[32], clientPub[64], serverPub[64], authTag[32];
+    ASSERT_EQ(1, uECC_make_key(clientPub, clientPriv, uECC_secp256r1()));
+    g_test_adc_noise = 0;
+    EXPECT_FALSE(CommandBridgeTestAccess::handleKeyExchange(b, 0, clientPub, serverPub, authTag));
+    g_test_adc_noise = 1;
+    EXPECT_FALSE(b.hasSession(0));
+}
+#endif
 
 TEST(CommandBridgeKeyExchange, ServerInstallsSessionAndAuthTagMatches) {
     CommandBridge& b = CommandBridge::getInstance();

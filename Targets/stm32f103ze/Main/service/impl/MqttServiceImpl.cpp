@@ -15,6 +15,7 @@
 #include "SystemClock.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
+#include "HwRandom.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -62,6 +63,8 @@ MqttService& MqttServiceImpl::getInstance() {
 ServiceStatus MqttServiceImpl::initHAL() { return ServiceStatus::OK; }
 
 ServiceStatus MqttServiceImpl::init() {
+    // No random salt, no sensor stream: a nonce would repeat after a restart.
+    if (!mSensorNonce.seed(HwRandom::fill)) LOG_E(ats::ErrorSource::Crypto, evt::CRYPTO_RNG_FAIL);
     if (input.SensorData) {
         input.SensorData->subscribe(onSensorData, this);
     }
@@ -525,10 +528,9 @@ bool MqttServiceImpl::publishSensorData(SensorDataModel* model) {
     pos += pbUint32(pb + pos, 5, mLatestLight.ambientLight);
     pos += pbUint32(pb + pos, 6, mLatestLight.proximity);
 
-    // 2. Nonce: [tick:4][0:8] — unique at 1Hz (tick increments each ms)
-    uint8_t nonce[12] = {};
-    uint32_t tick = xTaskGetTickCount();
-    memcpy(nonce, &tick, 4);
+    // 2. Nonce: [tick:4][salt:8] — own salt, because BLE uses the same key
+    uint8_t nonce[12];
+    if (!mSensorNonce.next(xTaskGetTickCount(), nonce)) return false;
 
     // 3. Encrypt in-place
     crypto::ChaCha20::crypt(key, nonce, 0, pb, pos);

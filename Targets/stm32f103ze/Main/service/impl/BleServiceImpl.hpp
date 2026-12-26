@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SensorNonce.hpp"
 #include "BleService.hpp"
 #include "Hc08Ble.hpp"
 #include "FrameCodec.hpp"
@@ -56,6 +57,8 @@ private:
     int16_t mAx, mAy, mAz;
     uint16_t mAls, mPs;
     volatile bool mSensorDirty;
+
+    SensorNonce mSensorNonce;
 
     // Reference to BLE driver
     Hc08Ble& mBle;

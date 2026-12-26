@@ -21,6 +21,8 @@
  *   - pushSensorJson: snprintf + send
  *   - pushSensorEncrypted: protobuf encode + ChaCha20 + frame wrap + send
  */
+#include <set>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -82,6 +84,8 @@ using arcana::SensorDataModel;
 using arcana::LightDataModel;
 using arcana::Observable;
 using arcana::ServiceStatus;
+
+extern int g_test_adc_noise;
 
 /* Collaborator wiring — production does this in AppContainer::wireServices(). */
 static const bool sWired = [] {
@@ -245,6 +249,7 @@ TEST(BleServiceTest, PushSensorJsonHandlesNegativeTemp) {
 
 TEST(BleServiceTest, PushSensorEncryptedProducesValidFrame) {
     resetState();
+    ASSERT_EQ(ServiceStatus::OK, ble().init());           // draws the nonce salt
     BleServiceTestAccess::setTemp(ble(), 21.0f);
     BleServiceTestAccess::setAccel(ble(), 1, 2, 3);
     BleServiceTestAccess::setLight(ble(), 100, 50);
@@ -281,6 +286,30 @@ TEST(BleServiceTest, PushSensorEncryptedProducesValidFrame) {
     EXPECT_EQ(f[1], 210); EXPECT_EQ(f[2], 1); EXPECT_EQ(f[3], 2);
     EXPECT_EQ(f[4], 3);   EXPECT_EQ(f[5], 100); EXPECT_EQ(f[6], 50);
 }
+
+TEST(BleServiceTest, SensorNonceIsNotOnlyTheTick) {
+    std::set<std::vector<uint8_t>> salts;
+    for (int boot = 0; boot < 3; ++boot) {
+        resetState();
+        ASSERT_EQ(ServiceStatus::OK, ble().init());
+        BleServiceTestAccess::pushSensorEncrypted(ble());
+        const auto& frame = Hc08Ble::getInstance().sentBytes().at(0);
+        // frame header 7, tick 4, salt 8
+        EXPECT_TRUE(salts.insert({frame.begin() + 11, frame.begin() + 19}).second) << "boot " << boot;
+    }
+}
+
+#ifndef ARCANA_CONTROL_OLD
+TEST(BleServiceTest, NoRandomNoSensorStream) {
+    resetState();
+    g_test_adc_noise = 0;
+    ble().init();
+    BleServiceTestAccess::pushSensorEncrypted(ble());
+    EXPECT_TRUE(Hc08Ble::getInstance().sentBytes().empty());
+    g_test_adc_noise = 1;
+    ble().init();
+}
+#endif
 
 // ── taskLoop drives one iteration via the Hc08Ble stop-after-polls hook ────
 //

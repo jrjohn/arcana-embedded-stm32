@@ -6,7 +6,7 @@
   <img src=".github/badges/language-c-20-00599c-78428611.svg" alt="C++">
   <img src=".github/badges/license-mit-green-544c7119.svg" alt="License">
   <img src=".github/badges/coverage-67-8-lcov-20261210.svg" alt="Coverage (lcov line, 2026-12-10)">
-  <img src=".github/badges/tests-43-passing-20261210.svg" alt="Tests">
+  <img src=".github/badges/tests-44-passing-20261226.svg" alt="Tests">
 </p>
 
 <h1 align="center">Arcana Embedded STM32</h1>
@@ -209,8 +209,10 @@ BLE sensor push (1Hz, sid=0x20) — ChaCha20 encrypted + FrameCodec, decoded by 
 [FrameCodec: magic=0xAC DA, sid=0x20]
 payload: [nonce:12] ChaCha20{ protobuf SensorData: temp_x10 ax ay az als ps }
 ```
-The sensor stream is encrypted but carries no authentication tag, and its nonce is the
-RTOS tick, which starts again at every boot.
+The nonce is `[tick:4][salt:8]`. BLE and MQTT each draw a random salt at every boot, so a restart
+does not repeat a nonce under the stored comm_key. Receivers read the nonce from the message and
+need no update. The stream carries no authentication tag: a receiver cannot tell a changed
+reading from a real one.
 
 #### Command Session
 
@@ -421,6 +423,7 @@ Device                                    Server
 | Command access | Session gate — no command runs before an ECDH key exchange, on BLE and MQTT alike |
 | Key exchange | ECDH P-256 via micro-ecc (BLE/MQTT session path has no mbedtls; registration HKDF/HMAC uses mbedtls md+sha256) |
 | Server auth | ECDSA signature on server_pub (company private key), verified on-device with `uECC_verify`; bad signature rejects registration |
+| Device key of an unprovisioned board | Derived from a **public placeholder** in the source (`DeviceKey.hpp`) and the UID. Write your own fleet master to the KeyStore flash pages before you ship (layout in `KeyStore.hpp`; this repo has no tool that writes them). Until then the board shows "NOT PROVISIONED" and logs a warning |
 | Key storage | Device: flash KeyStore (A/B key pages, CRC-32 checked). RDP Level 1 must be set at provisioning — this repo does not set it |
 | Logging | Structured LOG_* macros → Serial + ATS file + Syslog (no operational detail in UDP) |
 
@@ -452,7 +455,7 @@ Bugs / vulnerabilities / code smells / duplication are reported per build on the
 
 ### Test Suite
 
-43 test executables (ctest, 43/43 passing on 2026-12-26), Google Test v1.14.0, all running on host (x86/ARM64):
+44 test executables (ctest, 44/44 passing on 2026-12-26), Google Test v1.14.0, all running on host (x86/ARM64):
 
 | Test | Covers |
 |------|--------|
@@ -470,6 +473,7 @@ Bugs / vulnerabilities / code smells / duplication are reported per build on the
 | test_log | ArcanaLog Logger: ring buffer, appenders, level filtering, ISR path |
 | test_ota_header | OTA metadata struct layout, flash constants |
 | test_observable | Observable subscribe/unsubscribe/notify, publish variants, Dispatcher |
+| test_hw_random | Random bytes: health check of the noise source, sensor nonces across restarts |
 | test_observable_errors | Queue-null + queue-full error paths, mock-captured lambda dispatch |
 
 ### CI/CD Pipeline
@@ -576,6 +580,7 @@ Firmware was rebuilt clean between every phase; all 42 host tests stayed green e
 | **ECG decoupled (EcgSampleCallback)** | AtsStorageService → callback → Controller → View, no cross-layer import |
 | **Static allocation** | No malloc, predictable memory, no fragmentation |
 | **Registration-embedded ECDH** | Key exchange in one HTTP round-trip, no runtime daemon needed |
+| **Random numbers** | The F103 has no hardware generator. `HwRandom` hashes 1024 ADC noise samples per request and refuses to give a key if the noise stands still; it is not a certified generator, and the noise has not been measured on a board |
 | **Forward secrecy of command sessions** | Both sides use a fresh key pair per session. This does not hold for the registration comm_key: the server derives its key pair from COMPANY_PRIV |
 | **DB has zero secrets** | Only device_pub + count stored; comm_key derived on-the-fly from COMPANY_PRIV |
 | **Command session gate** | No command runs before an ECDH key exchange (same entry point for BLE and MQTT) |

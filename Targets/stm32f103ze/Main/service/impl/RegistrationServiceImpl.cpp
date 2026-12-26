@@ -4,6 +4,7 @@
 #include "ChaCha20.hpp"
 #include "CompanyKey.hpp"
 #include "Crc32.hpp"
+#include "HwRandom.hpp"
 #include "Credentials.hpp"
 #include "ff.h"
 #include "Log.hpp"
@@ -271,42 +272,12 @@ bool RegistrationServiceImpl::doRegistration() {
     return true;
 }
 
-// uECC RNG callback — ChaCha20 CSPRNG seeded from hardware entropy
-// Uses the same entropy sources as mbedtls_hardware_poll but with
-// ChaCha20 keystream expansion (already linked, zero extra RAM)
-static int ueccRng(uint8_t* dest, unsigned size) {
-    // Seed: mix UID + SysTick + DWT + ADC noise → 32-byte key
-    uint8_t seed[32];
-    const uint32_t* uid = (const uint32_t*)UID_BASE;
-    uint32_t* s = (uint32_t*)seed;
-    for (int i = 0; i < 8; i++) {
-        s[i] = uid[i % 3] ^ SysTick->VAL ^ DWT->CYCCNT ^ (ADC1->DR << (i * 4));
-        // Extra mixing between samples
-        volatile uint32_t dummy = 0;
-        for (int j = 0; j < 10; j++) dummy += SysTick->VAL;
-        (void)dummy;
-    }
-
-    // Nonce from tick + counter
-    static uint32_t sRngCounter = 0;
-    uint8_t nonce[12] = {};
-    uint32_t tick = HAL_GetTick();
-    memcpy(nonce, &tick, 4);
-    memcpy(nonce + 4, &sRngCounter, 4);
-    sRngCounter++;
-
-    // Expand seed via ChaCha20 keystream → fill dest
-    memset(dest, 0, size);
-    crypto::ChaCha20::crypt(seed, nonce, 0, dest, size);
-    return 1;
-}
-
 bool RegistrationServiceImpl::httpRegister(Esp8266& esp) {
     LOG_I(ats::ErrorSource::Reg, evt::REG_START);
 
     // --- Generate ephemeral EC P-256 keypair (uECC — lightweight) ---
     const struct uECC_Curve_t* curve = uECC_secp256r1();
-    uECC_set_rng(ueccRng);
+    uECC_set_rng(HwRandom::uecc);
 
     uint8_t devPriv[32];
     uint8_t devPub[64];

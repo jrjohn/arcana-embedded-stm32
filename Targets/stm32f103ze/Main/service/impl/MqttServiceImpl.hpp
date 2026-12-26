@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SensorNonce.hpp"
 #include "MqttService.hpp"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -85,6 +86,7 @@ private:
     volatile bool mSensorPending;
     SensorDataModel mPendingSensor;
     LightDataModel mLatestLight;
+    SensorNonce mSensorNonce;
 
     StaticTask_t mTaskBuffer;
     StackType_t  mTaskStack[TASK_STACK_SIZE];

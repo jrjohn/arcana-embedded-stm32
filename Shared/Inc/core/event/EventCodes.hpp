@@ -96,6 +96,7 @@ static const uint16_t PUMP_OVERCURRENT      = 0x0403;
 static const uint16_t CRYPTO_KEY_DERIVED    = 0x0500;
 static const uint16_t CRYPTO_ENCRYPT_FAIL   = 0x0501;
 static const uint16_t CRYPTO_DECRYPT_FAIL   = 0x0502;
+static const uint16_t CRYPTO_RNG_FAIL       = 0x0503;  // noise source dead or stuck
 
 // ---------------------------------------------------------------------------
 // ATS / TSDB  (0x0600 - 0x06FF)
