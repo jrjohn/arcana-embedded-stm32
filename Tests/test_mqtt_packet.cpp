@@ -144,6 +144,17 @@ TEST(MqttPacketBuild, PublishQos1WithPacketId) {
 
 // ── buildSubscribe / buildPuback / buildPingreq / buildDisconnect ─────────
 
+TEST(MqttPacketBuild, PublishThatDoesNotFitWritesNothing) {
+    // "t" + 4 bytes, QoS 0: 1 type + 1 length + 2 + 1 + 4 = 9 bytes.
+    uint8_t buf[16];
+    memset(buf, 0xEE, sizeof(buf));
+    const uint8_t payload[4] = {1, 2, 3, 4};
+    EXPECT_EQ(MqttPacket::buildPublish(buf, 8, "t", payload, 4), 0u);
+    for (uint8_t v : buf) EXPECT_EQ(v, 0xEE);
+    EXPECT_EQ(MqttPacket::buildPublish(buf, 9, "t", payload, 4), 9u);
+    EXPECT_EQ(buf[9], 0xEE);
+}
+
 TEST(MqttPacketBuild, Subscribe) {
     uint8_t buf[32];
     uint16_t n = MqttPacket::buildSubscribe(buf, sizeof(buf), 0xABCD,

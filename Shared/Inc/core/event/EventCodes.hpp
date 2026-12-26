@@ -96,6 +96,7 @@ static const uint16_t PUMP_OVERCURRENT      = 0x0403;
 static const uint16_t CRYPTO_KEY_DERIVED    = 0x0500;
 static const uint16_t CRYPTO_ENCRYPT_FAIL   = 0x0501;
 static const uint16_t CRYPTO_DECRYPT_FAIL   = 0x0502;
+static const uint16_t CRYPTO_RNG_FAIL       = 0x0503;  // noise source dead or stuck
 
 // ---------------------------------------------------------------------------
 // ATS / TSDB  (0x0600 - 0x06FF)
@@ -227,6 +228,7 @@ static const uint16_t CMD_BRIDGE_START      = 0x0B11;
 static const uint16_t CMD_BAD_FRAME         = 0x0B12;
 static const uint16_t CMD_RX               = 0x0B13;
 static const uint16_t CMD_RSP              = 0x0B14;
+static const uint16_t CMD_TX_FAIL           = 0x0B15;  // transport refused the response or it was not acknowledged
 
 // ---------------------------------------------------------------------------
 // Upload  (0x0C00 - 0x0CFF)

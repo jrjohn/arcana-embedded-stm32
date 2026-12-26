@@ -1,147 +1,66 @@
 #!/usr/bin/env python3
 """
-Arcana MQTT Monitor — real-time sensor data + encrypted command console.
+Arcana MQTT monitor: sensor frames as they arrive + encrypted command console.
 
-Shows:
-  - Sensor data (temperature, accel) in real-time
-  - Encrypted command responses (AES-256-CCM + protobuf)
+Commands use one session (key exchange at start). Sensor frames are encrypted
+with the comm key from registration, which this tool does not have: it shows
+their arrival, not their content.
 
-Interactive commands:
-  ping     — Ping (returns tick count)
-  fw       — Get firmware version
-  temp     — Get temperature
-  accel    — Get accelerometer
-  model    — Get device model
-  serial   — Get serial number
-  quit     — Exit
-
-Usage:
+Usage: see tools/mqtt_crypto_test.py for the environment variables.
   python3 tools/mqtt_monitor.py
 """
 
-import json, ssl, struct, sys, time, threading
+import argparse
+import os
+import sys
+import time
 
-sys.path.insert(0, '.')
-from tools.mqtt_crypto_test import *
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from arcana_session import COMMANDS, SessionError  # noqa: E402
+from mqtt_crypto_test import (  # noqa: E402
+    DeviceLink, add_broker_arguments, connect_broker, describe, load_device_key)
+
 
 def main():
-    crypto = CryptoEngine(PSK_HEX)
+    parser = argparse.ArgumentParser(description="Arcana MQTT monitor (STM32F103)")
+    add_broker_arguments(parser)
+    args = parser.parse_args()
 
-    CMDS = {
-        'ping':   (0x00, 0x01),
-        'fw':     (0x00, 0x02),
-        'compile':(0x00, 0x03),
-        'temp':   (0x01, 0x02),
-        'accel':  (0x01, 0x03),
-        'model':  (0x02, 0x01),
-        'serial': (0x02, 0x02),
-    }
+    link = DeviceLink(None, args.topic_prefix, args.timeout)
 
-    def on_connect(c, ud, fl, rc, p=None):
-        c.subscribe('/arcana/#')
-        print('[connected] Subscribed to /arcana/#')
-
-    def on_message(c, ud, msg):
-        ts = time.strftime('%H:%M:%S')
-
-        if msg.topic == '/arcana/sensor':
-            try:
-                d = json.loads(msg.payload)
-                print(f'  [{ts}] sensor  t={d["t"]}°C  ax={d["ax"]}  ay={d["ay"]}  az={d["az"]}')
-            except:
-                print(f'  [{ts}] sensor  {msg.payload[:80]}')
-            return
-
-        if msg.topic == '/arcana/rsp':
-            raw = msg.payload
-            try:
-                raw = bytes.fromhex(raw.decode('ascii'))
-            except:
-                print(f'  [{ts}] rsp (not hex) {msg.payload[:50]}')
-                return
-
-            r = frame_decode(raw)
-            if not r:
-                print(f'  [{ts}] rsp deframe fail')
-                return
-
-            payload, flags, sid = r
-            try:
-                plain = crypto.decrypt(payload)
-                rsp = decode_cmd_response(plain)
-                status = {0:'OK', 1:'NotFound', 2:'InvalidParam',
-                          3:'Busy', 4:'Error'}.get(rsp['status'], '?')
-                out = {
-                    'cluster': f'0x{rsp["cluster"]:02X}',
-                    'command': f'0x{rsp["command"]:02X}',
-                    'status': status,
-                }
-                if rsp['payload']:
-                    out['hex'] = rsp['payload'].hex()
-                    if len(rsp['payload']) == 4:
-                        out['uint32'] = struct.unpack('<I', rsp['payload'])[0]
-                    elif len(rsp['payload']) > 0:
-                        try:
-                            out['text'] = rsp['payload'].rstrip(b'\x00').decode('utf-8', errors='replace')
-                        except:
-                            pass
-                print(f'  [{ts}] rsp     {json.dumps(out)}')
-            except Exception as e:
-                print(f'  [{ts}] rsp decrypt/decode fail: {e}')
-            return
-
-        # Other topics
-        print(f'  [{ts}] {msg.topic}: {msg.payload[:60]}')
-
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,
-                         client_id='arcana_monitor', transport='websockets')
-    client.username_pw_set(os.environ.get('MQTT_USER', 'user'), os.environ.get('MQTT_PASS', 'pass'))
-    client.tls_set(cert_reqs=ssl.CERT_REQUIRED)
-    client.ws_set_options(path='/mqtt')
-    client.on_connect = on_connect
-    client.on_message = on_message
-
-    print('Arcana MQTT Monitor')
-    print(f'Broker: {BROKER}:{PORT} (WSS)')
-    print(f'Encryption: AES-256-CCM | Serialization: protobuf')
-    print('─' * 60)
-
-    client.connect(BROKER, PORT, 60)
-    client.loop_start()
-
-    def send_cmd(name):
-        if name not in CMDS:
-            print(f'  Unknown command: {name}')
-            print(f'  Available: {", ".join(CMDS.keys())}')
-            return
-        cluster, command = CMDS[name]
-        pb = encode_cmd_request(cluster, command)
-        enc = crypto.encrypt(pb)
-        framed = frame_encode(enc)
-        client.publish('/arcana/cmd', framed, qos=0)
-        print(f'  >>> sent {name} (encrypted {len(framed)}B)')
-
-    print('Type command name to send, or "quit" to exit:')
-    print(f'  Available: {", ".join(CMDS.keys())}')
-    print('─' * 60)
+    def on_message(msg):
+        if msg.topic == link.topic_rsp:
+            link.on_response(msg.payload)
+        elif msg.topic != link.topic_cmd:
+            print(f"  [{time.strftime('%H:%M:%S')}] {msg.topic}: {len(msg.payload)} bytes")
 
     try:
-        while True:
-            try:
-                cmd = input().strip().lower()
-            except EOFError:
+        device_key = load_device_key()
+        link.client = connect_broker(args.broker, args.port, "arcana_monitor",
+                                     args.topic_prefix, on_message)
+        link.connect(device_key)
+    except SessionError as e:
+        sys.exit(f"ERROR: {e}")
+
+    print(f"Session established. Commands: {', '.join(COMMANDS)}, quit")
+    try:
+        for line in sys.stdin:
+            name = line.strip().lower()
+            if name in ("quit", "q"):
                 break
-            if cmd == 'quit' or cmd == 'q':
-                break
-            if cmd == '':
+            if name not in COMMANDS:
+                if name:
+                    print(f"  unknown command: {name}")
                 continue
-            send_cmd(cmd)
+            try:
+                print(f"  {name}: {describe(link.command(name))}")
+            except SessionError as e:
+                print(f"  {name}: {e}")
     except KeyboardInterrupt:
         pass
+    link.client.loop_stop()
+    link.client.disconnect()
 
-    client.loop_stop()
-    client.disconnect()
-    print('\nDone.')
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

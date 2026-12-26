@@ -3,37 +3,28 @@
  * @file index.js
  * @brief Arcana BLE Command Test Tool v2.0
  *
- * Interactive CLI to send commands to STM32 board via BLE.
- * Supports native BLE GATT (noble), serial dongle, plaintext, and encrypted modes.
+ * Interactive CLI to send commands to the STM32 board via BLE.
+ * Every command runs in a session: ECDH P-256 key exchange, then ChaCha20 +
+ * HMAC-SHA256. The board refuses commands outside a session, so there is no
+ * plaintext mode. The device key comes from --uid (derived) or --psk.
  *
  * Usage:
- *   node index.js --ble                              # native BLE GATT (recommended)
- *   node index.js --ble --monitor                    # BLE + serial debug monitor
- *   node index.js --ble --auto                       # BLE + auto test all commands
- *   node index.js --ble --encrypt --uid <UID>        # BLE + AES-256-CCM
- *   node index.js --port /dev/tty.usbmodemXXX        # serial dongle fallback
- *   node index.js --encrypt --psk <64-char-hex>      # encrypt with explicit PSK
- *   node index.js --encrypt --key-exchange           # ECDH P-256 → session key
- *   node index.js --monitor                          # serial debug monitor
+ *   node index.js --ble --uid <24-hex UID>           # native BLE GATT (recommended)
+ *   node index.js --ble --uid <UID> --monitor        # BLE + serial debug monitor
+ *   node index.js --ble --uid <UID> --auto           # BLE + auto test all commands
+ *   node index.js --ble --psk <64-hex device key>    # explicit device key
+ *   node index.js --port /dev/tty.usbmodemXXX --uid <UID>  # serial dongle
  *   node index.js --list                             # list serial ports
- *   node index.js --auto                             # send all commands once
+ *
+ * UID: 12 bytes at 0x1FFFF7E8, read with the programmer.
  */
 
 import { SerialPort } from 'serialport';
 import * as readline from 'readline';
-import {
-  frame, deframe, FrameAssembler,
-  encodeRequest, decodeResponse,
-  Cluster as ClusterEnum,
-  CommandStatusName,
-} from './protocol.js';
-import { commands, findCommand } from './commands.js';
-import {
-  CryptoEngine, KeyExchangeClient,
-  ChaChaSession, ChaChaKeyExchangeClient,
-  deriveDeviceKey, LEGACY_FLEET_MASTER,
-} from './crypto.js';
-import { encodeCmdRequest, decodeCmdResponse } from './protobuf.js';
+import { deframe, FrameAssembler } from './protocol.js';
+import { commands } from './commands.js';
+import { deriveDeviceKey, LEGACY_FLEET_MASTER } from './crypto.js';
+import { EncryptedExecutor } from './session-executor.js';
 
 // ─── CLI Argument Parsing ───────────────────────────────────────────────────
 
@@ -53,9 +44,7 @@ const TIMEOUT_MS = parseInt(getArg('--timeout') || '3000', 10);
 // Native BLE mode
 const BLE_MODE = hasFlag('--ble');
 
-// Encryption options
-const ENCRYPT_MODE = hasFlag('--encrypt');
-const KEY_EXCHANGE = hasFlag('--key-exchange');
+// Device key
 const PSK_HEX = getArg('--psk');
 const UID_HEX = getArg('--uid');
 const FLEET_MASTER_HEX = getArg('--fleet-master');
@@ -74,16 +63,13 @@ function logHex(label, buf) {
 }
 
 function banner() {
-  const crypto = ENCRYPT_MODE ? 'ChaCha20 + HMAC-SHA256' : 'plaintext';
+  const crypto = 'ECDH P-256, ChaCha20 + HMAC-SHA256';
   const transport = BLE_MODE ? 'native BLE GATT (noble)' : 'serial dongle';
   console.log('');
   console.log('  ╔══════════════════════════════════════════════╗');
   console.log('  ║   Arcana BLE Command Test Tool v2.0          ║');
   console.log(`  ║   Transport: ${transport.padEnd(32)}║`);
   console.log(`  ║   Crypto: ${crypto.padEnd(35)}║`);
-  if (KEY_EXCHANGE) {
-  console.log('  ║   Key Exchange: ECDH P-256 (PFS)             ║');
-  }
   if (MONITOR_MODE) {
   console.log(`  ║   Monitor: ${MONITOR_PORT.padEnd(34)}║`);
   }
@@ -182,7 +168,7 @@ class BleTransport {
     this.portPath = portPath;
     this.baudRate = baudRate;
     this.port = null;
-    this.assembler = new FrameAssembler();
+    this.assembler = new FrameAssembler(112); // KE response: 109B frame
     this.pendingResolve = null;
     this.pendingTimeout = null;
   }
@@ -248,181 +234,16 @@ class BleTransport {
   }
 }
 
-// ─── Command Executor (plaintext) ───────────────────────────────────────────
-
-class PlaintextExecutor {
-  constructor(transport, timeoutMs = 3000) {
-    this.transport = transport;
-    this.timeoutMs = timeoutMs;
-    this.encrypted = false;
-  }
-
-  async execute(command) {
-    const { cluster, commandId } = command.key;
-    const params = command.buildParams();
-
-    const payload = encodeRequest(cluster, commandId, params);
-    const frameBuf = frame(payload);
-
-    log(`TX ${command.name} [${cluster.toString(16).padStart(2,'0')}:${commandId.toString(16).padStart(2,'0')}]`);
-    logHex('   Frame', frameBuf);
-
-    await this.transport.send(frameBuf);
-    const rxFrame = await this.transport.waitFrame(this.timeoutMs);
-    if (!rxFrame) return { success: false, error: 'Timeout waiting for response' };
-
-    logHex('   RX Frame', rxFrame);
-    const deframed = deframe(rxFrame);
-    if (!deframed) return { success: false, error: 'Invalid frame (CRC mismatch)' };
-
-    const response = decodeResponse(deframed.payload);
-    if (!response) return { success: false, error: 'Invalid response payload' };
-
-    const decoded = response.status === 0
-      ? command.decodeResponse(response.data)
-      : { error: response.statusName };
-
-    return { success: true, response, decoded };
-  }
-}
-
-// ─── Command Executor (encrypted — ChaCha20 + HMAC-SHA256) ─────────────────
-
-const SID_ENCRYPTED = 0x10;
-
-class EncryptedExecutor {
-  constructor(transport, deviceKey, timeoutMs = 3000) {
-    this.transport = transport;
-    this.deviceKey = deviceKey;
-    this.session = null; // set after key exchange
-    this.timeoutMs = timeoutMs;
-    this.encrypted = true;
-  }
-
-  async execute(command) {
-    if (!this.session) return { success: false, error: 'No session — run key exchange first (k)' };
-
-    const { cluster, commandId } = command.key;
-    const params = command.buildParams();
-
-    // 1. Binary encode: [cluster][cmdId][paramsLen][params]
-    const binary = encodeRequest(cluster, commandId, params);
-    log(`TX ${command.name} [${cluster.toString(16).padStart(2,'0')}:${commandId.toString(16).padStart(2,'0')}]`);
-
-    // 2. ChaCha20 + HMAC encrypt
-    const encrypted = this.session.encrypt(binary);
-    log(`   Encrypted: ${encrypted.length}B (counter=${this.session.txCounter - 1})`);
-
-    // 3. Frame with sid=0x10
-    const frameBuf = frame(encrypted, 0x01, SID_ENCRYPTED);
-    logHex('   Frame', frameBuf);
-
-    // 4. Send
-    await this.transport.send(frameBuf);
-
-    // 5. Wait for response — skip sensor stream frames (sid=0x20)
-    let deframed = null;
-    const deadline = Date.now() + this.timeoutMs;
-    while (Date.now() < deadline) {
-      const rxFrame = await this.transport.waitFrame(Math.max(500, deadline - Date.now()));
-      if (!rxFrame) break;
-      const d = deframe(rxFrame);
-      if (!d) continue;
-      if (d.streamId === 0x20) continue;
-      logHex('   RX Frame', rxFrame);
-      deframed = d;
-      break;
-    }
-    if (!deframed) return { success: false, error: 'Timeout waiting for response' };
-
-    // 6. Decrypt + verify HMAC
-    let plaintext;
-    try {
-      plaintext = this.session.decrypt(deframed.payload);
-      log(`   Decrypted: ${plaintext.length}B`);
-    } catch (e) {
-      return { success: false, error: `Decrypt/HMAC failed: ${e.message}` };
-    }
-
-    // 8. Binary decode response: [cluster][cmdId][status][dataLen][data]
-    const response = decodeResponse(plaintext);
-    if (!response) return { success: false, error: 'Invalid response payload' };
-
-    const decoded = response.status === 0
-      ? command.decodeResponse(response.data)
-      : { error: response.statusName };
-
-    return { success: true, response, decoded };
-  }
-
-  /**
-   * ECDH P-256 Key Exchange → ChaCha20 session.
-   * KE request/response are plaintext (sid=0x00).
-   */
-  async performKeyExchange() {
-    log('─── ECDH P-256 Key Exchange (ChaCha20+HMAC) ───');
-    const ke = new ChaChaKeyExchangeClient(this.deviceKey);
-    const clientPub = ke.getClientPubKey();
-    log(`Client pub: ${clientPub.subarray(0, 8).toString('hex')}...${clientPub.subarray(56).toString('hex')}`);
-
-    // Build plaintext KE request: Security::KeyExchange with 64B client pub key
-    // Binary: [cluster=0x04][cmdId=0x01][paramsLen=0x00] + raw 64B pubkey after header
-    const kePayload = Buffer.alloc(3 + 64);
-    kePayload[0] = ClusterEnum.Security; // 0x04
-    kePayload[1] = 0x01; // KeyExchange
-    kePayload[2] = 0x00; // paramsLen=0 (pub key follows as extended payload)
-    clientPub.copy(kePayload, 3);
-
-    const frameBuf = frame(kePayload, 0x01, 0x00); // plaintext sid=0x00
-    log(`TX KeyExchange (${frameBuf.length}B)`);
-    await this.transport.send(frameBuf);
-
-    // Wait for response — skip sensor stream frames (sid=0x20)
-    let deframed = null;
-    const deadline = Date.now() + this.timeoutMs + 10000;
-    while (Date.now() < deadline) {
-      const rxFrame = await this.transport.waitFrame(Math.max(1000, deadline - Date.now()));
-      if (!rxFrame) break;
-      const d = deframe(rxFrame);
-      if (!d) continue;
-      if (d.streamId === 0x20) continue; // skip sensor stream
-      logHex('[KE] RX Frame', rxFrame);
-      deframed = d;
-      break;
-    }
-    if (!deframed) {
-      log('[KE] Timeout — no KE response from board');
-      return false;
-    }
-
-    // Parse binary response: [cluster][cmdId][status][dataLen][data...]
-    const rsp = decodeResponse(deframed.payload);
-    if (!rsp) { log('[KE] Response decode failed'); return false; }
-    if (rsp.status !== 0) {
-      log(`[KE] Server rejected: status=${rsp.statusName}`);
-      return false;
-    }
-
-    // KE response data = [serverPub:64][authTag:32]
-    const session = ke.processResponse(rsp.data);
-    if (!session) return false;
-
-    this.session = session;
-    log('[KE] Session established — Perfect Forward Secrecy active');
-    log('─'.repeat(45));
-    return true;
-  }
-}
-
 // ─── Auto Mode ──────────────────────────────────────────────────────────────
 
 async function runAutoMode(executor) {
-  log(`Auto mode — sending all commands (${executor.encrypted ? 'encrypted' : 'plaintext'})...`);
+  log(`Auto mode — sending all commands...`);
   console.log('');
 
   let passed = 0, failed = 0;
 
-  for (const cmd of commands) {
+  const automatic = commands.filter(cmd => !cmd.manualOnly);
+  for (const cmd of automatic) {
     const result = await executor.execute(cmd);
     if (result.success && result.response.status === 0) {
       log(`[PASS] ${cmd.name}: ${JSON.stringify(result.decoded)}`);
@@ -439,8 +260,9 @@ async function runAutoMode(executor) {
   }
 
   console.log('');
-  log(`Results: ${passed} passed, ${failed} failed, ${commands.length} total`);
+  log(`Results: ${passed} passed, ${failed} failed, ${automatic.length} total`);
   console.log('');
+  return failed;
 }
 
 // ─── Interactive Mode ───────────────────────────────────────────────────────
@@ -455,8 +277,7 @@ async function runInteractiveMode(executor) {
 
   function showMenu() {
     console.log('');
-    const modeTag = executor.encrypted ? ' [ENC]' : ' [PLAIN]';
-    log(`Commands${modeTag}:`);
+    log('Commands:');
     log('─'.repeat(55));
     commands.forEach((cmd, i) => {
       const { cluster, commandId } = cmd.key;
@@ -467,9 +288,7 @@ async function runInteractiveMode(executor) {
     log('   a  Send ALL commands');
     log('   r  Repeat last command');
     log('   l  Loop ping (Ctrl+C to stop)');
-    if (executor.encrypted) {
     log('   k  Perform ECDH key exchange');
-    }
     log('   x  Send raw hex frame');
     log('   q  Quit');
     console.log('');
@@ -529,7 +348,7 @@ async function runInteractiveMode(executor) {
       continue;
     }
 
-    if ((input === 'k' || input === 'ke') && executor instanceof EncryptedExecutor) {
+    if (input === 'k' || input === 'ke') {
       await executor.performKeyExchange();
       continue;
     }
@@ -548,17 +367,11 @@ async function runInteractiveMode(executor) {
         logHex('RX Frame', rxFrame);
         const d = deframe(rxFrame);
         if (d) {
-          if (executor.encrypted) {
-            try {
-              const plain = executor.crypto.decrypt(d.payload);
-              const rsp = decodeCmdResponse(plain);
-              log(`  Response: ${JSON.stringify(rsp)}`);
-            } catch (e) {
-              log(`  Decrypt/decode failed: ${e.message}`);
-            }
-          } else {
-            const rsp = decodeResponse(d.payload);
-            if (rsp) log(`  Response: ${JSON.stringify(rsp)}`);
+          try {
+            const rsp = executor.decode(d);
+            log(`  Response: ${JSON.stringify(rsp)}`);
+          } catch (e) {
+            log(`  Decrypt/decode failed: ${e.message}`);
           }
         }
       } else {
@@ -634,13 +447,9 @@ function setupPSK() {
     return psk;
   }
 
-  // No UID provided — will need plaintext first to get serial number
-  log('No --psk or --uid provided.');
-  log('Tip: first run plaintext mode to get serial number (= UID),');
-  log('     then use: --encrypt --uid <serial_number_hex>');
-  log('Using legacy fleet master + dummy UID for now (will fail on real device).');
-  const dummyUid = Buffer.alloc(12); // will not match real device
-  return deriveDeviceKey(LEGACY_FLEET_MASTER, dummyUid);
+  log('ERROR: --uid or --psk is required: the board only accepts commands in a session.');
+  log('The UID is 12 bytes at 0x1FFFF7E8; read it with the programmer (SWD).');
+  process.exit(1);
 }
 
 // ─── Main ───────────────────────────────────────────────────────────────────
@@ -652,6 +461,8 @@ async function main() {
     await listPorts();
     process.exit(0);
   }
+
+  const deviceKey = setupPSK();
 
   // Start serial debug monitor (if requested)
   let monitor = null;
@@ -704,16 +515,7 @@ async function main() {
     process.exit(0);
   });
 
-  // Create executor (plaintext or encrypted)
-  let executor;
-  if (ENCRYPT_MODE) {
-    const deviceKey = setupPSK();
-    executor = new EncryptedExecutor(transport, deviceKey, TIMEOUT_MS);
-    log('Encryption enabled: ChaCha20 + HMAC-SHA256 (key exchange required)');
-  } else {
-    executor = new PlaintextExecutor(transport, TIMEOUT_MS);
-    log('Mode: plaintext (use --encrypt to enable encryption)');
-  }
+  const executor = new EncryptedExecutor(transport, deviceKey, TIMEOUT_MS);
 
   // Wait for connection to stabilize (serial only — native BLE is already connected)
   if (!BLE_MODE) {
@@ -721,19 +523,18 @@ async function main() {
     await new Promise(r => setTimeout(r, 1000));
   }
 
-  // Auto key exchange if requested
-  if (KEY_EXCHANGE && executor instanceof EncryptedExecutor) {
-    const ok = await executor.performKeyExchange();
-    if (!ok) {
-      log('Key exchange failed. Continuing with PSK...');
-    }
+  if (!await executor.performKeyExchange()) {
+    log('Key exchange failed. Check --uid / --psk and the firmware version.');
+    transport.close();
+    if (monitor) monitor.stop();
+    process.exit(1);
   }
 
   if (AUTO_MODE) {
-    await runAutoMode(executor);
+    const failed = await runAutoMode(executor);
     transport.close();
     if (monitor) monitor.stop();
-    process.exit(0);
+    process.exit(failed ? 1 : 0);
   }
 
   await runInteractiveMode(executor);

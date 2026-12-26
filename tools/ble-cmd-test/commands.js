@@ -61,6 +61,13 @@ class GetCompileTimeCommand extends Command {
   }
 }
 
+class SafeEjectCommand extends Command {
+  get key() { return { cluster: Cluster.System, commandId: 0x04 }; }
+  get name() { return 'System::SafeEject'; }
+  /** Stops recording: only on request, not in --auto. */
+  get manualOnly() { return true; }
+}
+
 // ─── Device Commands ────────────────────────────────────────────────────────
 
 class GetDeviceModelCommand extends Command {
@@ -138,6 +145,7 @@ export const commands = [
   new GetTemperatureCommand(),
   new GetAccelCommand(),
   new GetLightCommand(),
+  new SafeEjectCommand(),
 ];
 
 /**

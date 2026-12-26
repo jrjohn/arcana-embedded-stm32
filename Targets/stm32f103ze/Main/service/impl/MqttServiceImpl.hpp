@@ -1,5 +1,6 @@
 #pragma once
 
+#include "SensorNonce.hpp"
 #include "MqttService.hpp"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -42,6 +43,9 @@ private:
     bool mqttSubscribeRaw(const char* topic, uint8_t qos = 0);
     bool mqttPublishRaw(const char* topic, const char* payload);
     bool mqttPublishBin(const char* topic, const uint8_t* data, uint16_t len);
+    // Hex-encoded command response; refuses (never truncates) what does not fit
+    bool mqttPublishHex(const char* topic, const uint8_t* data, uint16_t len);
+    bool sendPublishAndWaitAck(const uint8_t* pkt, uint16_t len, uint16_t pid);
     bool mqttDisconnectRaw();
 
     // Low-level: send MQTT packet via AT+CIPSEND
@@ -55,7 +59,7 @@ private:
     // Process incoming +IPD (raw MQTT packets from server)
     void processIncomingMqtt();
 
-    // MQTT send — used as TransportSendFn by CommandBridge TX task
+    // MQTT send — used as TransportSendFn by the CommandBridge task
     static bool mqttSendFn(const uint8_t* data, uint16_t len, void* ctx);
 
     // Observer callbacks
@@ -82,6 +86,7 @@ private:
     volatile bool mSensorPending;
     SensorDataModel mPendingSensor;
     LightDataModel mLatestLight;
+    SensorNonce mSensorNonce;
 
     StaticTask_t mTaskBuffer;
     StackType_t  mTaskStack[TASK_STACK_SIZE];

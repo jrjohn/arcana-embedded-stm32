@@ -259,6 +259,8 @@ target_link_libraries(test_key_exchange PRIVATE GTest::gtest_main)
 add_executable(test_registration
     test_registration.cpp
     ${F103_SVC_IMPL}/RegistrationServiceImpl.cpp
+    ${F103_DRV}/HwRandom.cpp
+    ${MOCKS_DIR}/adc_noise_fake.cpp
     ${F103_DRV}/FatFsFilePort.cpp
     ${ATS_SRC}/ArcanaTsDb.cpp
     ${SHARED_CORE_EVENT}/Observable.cpp
@@ -318,6 +320,8 @@ add_executable(test_httpupload
     test_httpupload.cpp
     ${F103_SVC_IMPL}/AtsStorageServiceImpl.cpp
     ${F103_SVC_IMPL}/RegistrationServiceImpl.cpp
+    ${F103_DRV}/HwRandom.cpp
+    ${MOCKS_DIR}/adc_noise_fake.cpp
     ${F103_SVC_IMPL}/HttpUploadServiceImpl.cpp
     ${F103_DRV}/FatFsFilePort.cpp
     ${ATS_SRC}/ArcanaTsDb.cpp
@@ -369,6 +373,8 @@ add_executable(test_mqtt
     ${F103_SVC_IMPL}/AtsStorageServiceImpl.cpp
     ${F103_SVC_IMPL}/HttpUploadServiceImpl.cpp
     ${F103_SVC_IMPL}/RegistrationServiceImpl.cpp
+    ${F103_DRV}/HwRandom.cpp
+    ${MOCKS_DIR}/adc_noise_fake.cpp
     ${F103_SVC_IMPL}/CommandBridgeImpl.cpp
     ${F103_DRV}/FatFsFilePort.cpp
     ${ATS_SRC}/ArcanaTsDb.cpp
@@ -447,18 +453,33 @@ target_include_directories(test_mqtt_packet PRIVATE
     ${COMMON_INCS} ${F103_COMMON})
 target_link_libraries(test_mqtt_packet PRIVATE GTest::gtest_main)
 
+# ── test_hw_random (HwRandom conditioning + health check, SensorNonce) ──────
+add_executable(test_hw_random
+    test_hw_random.cpp
+    ${F103_DRV}/HwRandom.cpp
+    ${MOCKS_DIR}/adc_noise_fake.cpp
+    ${MOCKS_DIR}/test_hal_stub.cpp
+)
+target_include_directories(test_hw_random PRIVATE
+    ${COMMON_INCS} ${F103_COMMON} ${F103_DRV})
+target_link_libraries(test_hw_random PRIVATE GTest::gtest_main)
+
 # ── test_command_bridge (CommandBridgeImpl crypto + dispatch) ────────────────
 add_executable(test_command_bridge
     test_command_bridge.cpp
     ${F103_SVC_IMPL}/CommandBridgeImpl.cpp
+    ${F103_DRV}/HwRandom.cpp
+    ${MOCKS_DIR}/adc_noise_fake.cpp
     ${SHARED_SRC}/uECC.c
     ${SHARED_CORE_EVENT}/Observable.cpp
     ${MOCKS_DIR}/test_hal_stub.cpp
     ${FREERTOS_STUBS}
 )
 target_include_directories(test_command_bridge PRIVATE
-    ${COMMON_INCS} ${F103_COMMON} ${F103_SVC_INC} ${F103_CMD_INC})
+    ${COMMON_INCS} ${F103_COMMON} ${F103_SVC_INC} ${F103_CMD_INC} ${F103_DRV})
 target_link_libraries(test_command_bridge PRIVATE GTest::gtest_main)
+target_compile_definitions(test_command_bridge PRIVATE
+    COMMAND_VECTORS="${CMAKE_SOURCE_DIR}/vectors/command_session.txt")
 
 # ── test_ble (BleServiceImpl + Hc08Ble mock + CommandBridge) ─────────────────
 # BleServiceImpl pulls in CommandBridgeImpl (real, with uECC) and a stub
@@ -468,6 +489,8 @@ add_executable(test_ble
     test_ble.cpp
     ${F103_SVC_IMPL}/BleServiceImpl.cpp
     ${F103_SVC_IMPL}/CommandBridgeImpl.cpp
+    ${F103_DRV}/HwRandom.cpp
+    ${MOCKS_DIR}/adc_noise_fake.cpp
     ${SHARED_SRC}/uECC.c
     ${SHARED_CORE_EVENT}/Observable.cpp
     ${MOCKS_DIR}/test_hal_stub.cpp
@@ -669,6 +692,7 @@ add_test(NAME test_arcanats_db       COMMAND test_arcanats_db)
 add_test(NAME test_chacha20          COMMAND test_chacha20)
 add_test(NAME test_crypto_engine     COMMAND test_crypto_engine)
 add_test(NAME test_key_exchange      COMMAND test_key_exchange)
+add_test(NAME test_hw_random         COMMAND test_hw_random)
 add_test(NAME test_command_bridge    COMMAND test_command_bridge)
 add_test(NAME test_registration      COMMAND test_registration)
 add_test(NAME test_atsstorage        COMMAND test_atsstorage)

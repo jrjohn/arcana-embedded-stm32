@@ -4,6 +4,7 @@
 #include "RegistrationService.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
+#include "HwRandom.hpp"
 #include <cstring>
 #include <cstdio>
 
@@ -37,6 +38,8 @@ ServiceStatus BleServiceImpl::initHAL() {
 }
 
 ServiceStatus BleServiceImpl::init() {
+    // No random salt, no sensor stream: a nonce would repeat after a restart.
+    if (!mSensorNonce.seed(HwRandom::fill)) LOG_E(ats::ErrorSource::Crypto, evt::CRYPTO_RNG_FAIL);
     if (input.SensorData) input.SensorData->subscribe(onSensorData, this);
     if (input.LightData)  input.LightData->subscribe(onLightData, this);
 
@@ -60,7 +63,7 @@ void BleServiceImpl::stop() {
 }
 
 // ---------------------------------------------------------------------------
-// Transport send callback — CommandBridge TX task calls this
+// Transport send callback — the CommandBridge task calls this
 // ---------------------------------------------------------------------------
 
 bool BleServiceImpl::bleSendFn(const uint8_t* data, uint16_t len, void* ctx) {
@@ -80,7 +83,7 @@ void BleServiceImpl::bleTask(void* param) {
     self->mBle.setDataMode(true);
     LOG_I(ats::ErrorSource::Ble, evt::BLE_TRANSPORT_READY);
 
-    // Start CommandBridge tasks (RX + TX processing)
+    // Start CommandBridge tasks (decode, execute, respond)
     CommandBridge::getInstance().startTasks();
     LOG_I(ats::ErrorSource::Ble, evt::BLE_CMD_COUNT,
           (uint32_t)CommandBridge::getInstance().getCommandCount());
@@ -199,10 +202,9 @@ void BleServiceImpl::pushSensorEncrypted() {
     pos += blePbUint32(pb + pos, 5, (uint32_t)mAls);
     pos += blePbUint32(pb + pos, 6, (uint32_t)mPs);
 
-    // 2. Nonce: [tick:4][0:8] — same as MQTT
-    uint8_t nonce[12] = {};
-    uint32_t tick = xTaskGetTickCount();
-    memcpy(nonce, &tick, 4);
+    // 2. Nonce: [tick:4][salt:8] — own salt, because MQTT uses the same key
+    uint8_t nonce[12];
+    if (!mSensorNonce.next(xTaskGetTickCount(), nonce)) return;
 
     // 3. ChaCha20 encrypt in-place
     crypto::ChaCha20::crypt(key, nonce, 0, pb, pos);

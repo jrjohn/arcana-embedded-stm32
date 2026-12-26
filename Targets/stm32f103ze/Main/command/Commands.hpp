@@ -15,6 +15,9 @@
 
 // UID_BASE comes from CMSIS device header (included before this file)
 
+// Stops recording and closes the database so the SD card can be removed.
+extern "C" void ats_safe_eject(void);
+
 namespace arcana {
 
 // ---------------------------------------------------------------------------
@@ -52,6 +55,17 @@ public:
             len = CommandResponseModel::MAX_DATA_LENGTH;
         memcpy(rsp.data, buf, len);
         rsp.dataLength = len;
+        rsp.status = CommandStatus::Success;
+    }
+};
+
+class SafeEjectCommand : public ICommand {
+public:
+    CommandKey getKey() const override {
+        return { Cluster::System, SystemCommand::SafeEject };
+    }
+    void execute(const CommandRequest&, CommandResponseModel& rsp) override {
+        ats_safe_eject();
         rsp.status = CommandStatus::Success;
     }
 };

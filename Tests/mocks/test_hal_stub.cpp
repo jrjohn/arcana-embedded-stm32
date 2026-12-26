@@ -16,9 +16,8 @@ const uint8_t arcana_test_fake_uid[12] = {
     0x03, 0x04, 0xC0, 0xFF, 0xEE, 0x00,
 };
 
-/* SysTick / DWT register storage — values are read by ueccRng() but never
- * required to be unique; zero is fine because the seed already mixes
- * caller-controlled tick + counter. */
+/* SysTick / DWT register storage — values are read by HwRandom but never
+ * required to be unique; zero is fine because the noise source varies. */
 static SysTick_Type sSysTickStorage = {0, 0, 0, 0};
 static DWT_Type     sDwtStorage     = {0, 0};
 SysTick_Type* const SysTick = &sSysTickStorage;
@@ -48,7 +47,7 @@ void HAL_GPIO_WritePin(GPIO_TypeDef* /*port*/, uint16_t /*pin*/, GPIO_PinState /
     /* no-op — Led + other services call this; tests don't inspect GPIO state */
 }
 
-/* ADC1 stub — DR field reads as 0; only used as entropy source mix-in. */
+/* ADC1 stub. */
 static ADC_TypeDef sAdc1Storage = {};
 ADC_TypeDef* const ADC1 = &sAdc1Storage;
 

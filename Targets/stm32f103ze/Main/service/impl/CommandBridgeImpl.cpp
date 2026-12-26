@@ -7,6 +7,7 @@
 #include "Commands.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
+#include "HwRandom.hpp"
 #include "uECC.h"
 #include <cstring>
 
@@ -40,33 +41,7 @@ static GetSerialNumberCommand   sSerialCmd;
 static GetTemperatureCommand    sTempCmd;
 static GetAccelCommand          sAccelCmd;
 static GetLightCommand          sLightCmd;
-
-// ---------------------------------------------------------------------------
-// ChaCha20 CSPRNG for uECC (same as RegistrationServiceImpl)
-// ---------------------------------------------------------------------------
-
-static int ueccRng(uint8_t* dest, unsigned size) {
-    uint8_t seed[32];
-    const uint32_t* uid = reinterpret_cast<const uint32_t*>(UID_BASE);
-    uint32_t* s = reinterpret_cast<uint32_t*>(seed);
-    for (int i = 0; i < 8; i++) {
-        s[i] = uid[i % 3] ^ SysTick->VAL ^ DWT->CYCCNT;
-        volatile uint32_t dummy = 0;
-        for (int j = 0; j < 10; j++) dummy += SysTick->VAL;
-        (void)dummy;
-    }
-
-    static uint32_t sRngCounter = 0;
-    uint8_t nonce[12] = {};
-    uint32_t tick = HAL_GetTick();
-    memcpy(nonce, &tick, 4);
-    memcpy(nonce + 4, &sRngCounter, 4);
-    sRngCounter++;
-
-    memset(dest, 0, size);
-    crypto::ChaCha20::crypt(seed, nonce, 0, dest, size);
-    return 1;
-}
+static SafeEjectCommand         sEjectCmd;
 
 // ---------------------------------------------------------------------------
 // Lifecycle
@@ -101,6 +76,7 @@ CommandBridge::CommandBridge()
     registerCommand(&sTempCmd);
     registerCommand(&sAccelCmd);
     registerCommand(&sLightCmd);
+    registerCommand(&sEjectCmd);
 
     // Create RX queue
     mRxQueue = xQueueCreateStatic(RX_QUEUE_LEN, sizeof(CmdFrameItem),
@@ -152,7 +128,7 @@ bool CommandBridge::submitFrame(const uint8_t* data, uint16_t len,
 bool CommandBridge::handleKeyExchange(uint8_t source, const uint8_t* clientPub,
                                        uint8_t* serverPub, uint8_t* authTag) {
     const uECC_Curve_t* curve = uECC_secp256r1();
-    uECC_set_rng(ueccRng);
+    uECC_set_rng(HwRandom::uecc);
 
     // Generate server ephemeral keypair
     uint8_t serverPriv[32];
@@ -194,14 +170,15 @@ bool CommandBridge::encryptAndFrame(uint8_t source, uint8_t streamId,
                                      size_t& frameLen) {
     uint8_t idx = source & 1;
     ChaChaSession& sess = mSessions[idx];
-    if (!sess.active) return false;
+    if (!sess.active || sess.txCounter == UINT32_MAX) return false;
 
-    // Build nonce: [counter:4 LE][tick:4 LE][zeros:4]
+    // Build nonce: [counter:4 LE][tick:4 LE][direction:1][zeros:3]
     uint8_t nonce[12] = {};
     uint32_t counter = sess.txCounter++;
     uint32_t tick = xTaskGetTickCount();
     memcpy(nonce, &counter, 4);
     memcpy(nonce + 4, &tick, 4);
+    nonce[NONCE_DIR_OFFSET] = NONCE_DIR_DEVICE;
 
     // Payload: [nonce:12][ciphertext:N][hmac:32]
     uint8_t payload[80];
@@ -241,13 +218,18 @@ bool CommandBridge::decryptAndVerify(uint8_t source,
     // Verify HMAC-SHA256(key, nonce || ciphertext)
     uint8_t expectedHmac[32];
     crypto::Sha256::hmac(sess.key, 32, payload, 12 + cipherLen, expectedHmac);
-    if (memcmp(hmac, expectedHmac, 32) != 0) return false;
+    uint8_t diff = 0;
+    for (int i = 0; i < 32; i++) diff |= hmac[i] ^ expectedHmac[i];
+    if (diff != 0) return false;
 
-    // Replay protection: nonce counter must increase
+    // Both directions share the session key: accept only client nonces here.
+    if (nonce[NONCE_DIR_OFFSET] != NONCE_DIR_CLIENT) return false;
+
+    // Replay protection: rxCounter is the lowest counter still acceptable.
     uint32_t rxCounter;
     memcpy(&rxCounter, nonce, 4);
-    if (sess.rxCounter > 0 && rxCounter <= sess.rxCounter) return false;
-    sess.rxCounter = rxCounter;
+    if (rxCounter < sess.rxCounter || rxCounter == UINT32_MAX) return false;
+    sess.rxCounter = rxCounter + 1;
 
     // ChaCha20 decrypt
     memcpy(plain, cipher, cipherLen);
@@ -273,213 +255,118 @@ void CommandBridge::bridgeTask(void* param) {
     while (true) {
         CmdFrameItem frame;
         if (xQueueReceive(self->mRxQueue, &frame, portMAX_DELAY) != pdTRUE) continue;
-
-        // Deframe
-        const uint8_t* payload = nullptr;
-        size_t payloadLen = 0;
-        uint8_t flags = 0, streamId = 0;
-
-        if (!FrameCodec::deframe(frame.data, frame.len,
-                                  payload, payloadLen, flags, streamId)) {
-            LOG_W(ats::ErrorSource::Cmd, evt::CMD_BAD_FRAME, (uint32_t)frame.len);
-            continue;
-        }
-
-        // Decode command request
-        CommandRequest req;
-        bool encrypted = false;
-
-        if (streamId == SID_ENCRYPTED) {
-            // ── Encrypted path: verify HMAC → ChaCha20 decrypt → binary decode ──
-            uint8_t plainBuf[32];
-            size_t plainLen = 0;
-            if (!self->decryptAndVerify(static_cast<uint8_t>(frame.source),
-                                         payload, payloadLen,
-                                         plainBuf, sizeof(plainBuf), plainLen)) {
-                LOG_W(ats::ErrorSource::Cmd, evt::CMD_BAD_FRAME, 0xDE);
-                continue;
-            }
-            if (plainLen < 3) continue;
-            req.key.cluster = static_cast<Cluster>(plainBuf[0]);
-            req.key.commandId = plainBuf[1];
-            req.paramsLength = plainBuf[2];
-            if (req.paramsLength > 8) req.paramsLength = 8;
-            if (plainLen >= 3u + req.paramsLength) {
-                memcpy(req.params, plainBuf + 3, req.paramsLength);
-            }
-            encrypted = true;
-
-        } else {
-            // ── Plaintext path (sid=0x00): binary decode directly ──
-            if (payloadLen < 3) continue;
-            req.key.cluster = static_cast<Cluster>(payload[0]);
-            req.key.commandId = payload[1];
-            req.paramsLength = payload[2];
-            if (req.paramsLength > 8) req.paramsLength = 8;
-            if (payloadLen >= 3u + req.paramsLength) {
-                memcpy(req.params, payload + 3, req.paramsLength);
-            }
-        }
-
-        LOG_D(ats::ErrorSource::Cmd, evt::CMD_RX,
-              ((uint32_t)req.key.cluster << 8) | req.key.commandId);
-
-        // Execute
-        CommandResponseModel rsp;
-        rsp.key = req.key;
-
-        bool isKeRequest = (req.key.cluster == Cluster::Security &&
-                            req.key.commandId == SecurityCommand::KeyExchange);
-
-        if (isKeRequest && req.paramsLength == 0 && payloadLen >= 3 + 64) {
-            // KeyExchange: client sends 64-byte public key in params area
-            // For KE, the 64B pub key is in the payload after the 3-byte header
-            const uint8_t* clientPub = (streamId == SID_ENCRYPTED)
-                ? nullptr  // can't KE over encrypted channel (chicken-egg)
-                : payload + 3;
-
-            if (clientPub) {
-                uint8_t serverPub[64];
-                uint8_t authTag[32];
-                if (self->handleKeyExchange(static_cast<uint8_t>(frame.source),
-                                             clientPub, serverPub, authTag)) {
-                    // Response: [serverPub:64][authTag:32] = 96 bytes
-                    memcpy(rsp.data, serverPub, 24);  // first 24 bytes in data field
-                    rsp.dataLength = 24;
-                    rsp.status = CommandStatus::Success;
-
-                    // KE response is special: send full 96B directly (too big for rsp.data[24])
-                    uint8_t keRsp[4 + 96]; // binary response header + KE payload
-                    keRsp[0] = static_cast<uint8_t>(rsp.key.cluster);
-                    keRsp[1] = rsp.key.commandId;
-                    keRsp[2] = static_cast<uint8_t>(CommandStatus::Success);
-                    keRsp[3] = 96;
-                    memcpy(keRsp + 4, serverPub, 64);
-                    memcpy(keRsp + 4 + 64, authTag, 32);
-
-                    uint8_t frameBuf[112];
-                    size_t frameLen = 0;
-                    if (FrameCodec::frame(keRsp, 100, FrameCodec::kFlagFin,
-                                           streamId, frameBuf, sizeof(frameBuf), frameLen)) {
-                        if (frame.source == CmdFrameItem::BLE && self->mBleSend) {
-                            self->mBleSend(frameBuf, (uint16_t)frameLen, self->mBleCtx);
-                        } else if (frame.source == CmdFrameItem::MQTT && self->mMqttSend) {
-                            self->mMqttSend(frameBuf, (uint16_t)frameLen, self->mMqttCtx);
-                        }
-                    }
-                    LOG_I(ats::ErrorSource::Cmd, 0x0B1E, (uint32_t)frame.source);
-                    continue; // KE response already sent
-                } else {
-                    rsp.status = CommandStatus::Error;
-                }
-            } else {
-                rsp.status = CommandStatus::InvalidParam;
-            }
-        } else if (encrypted && !isKeRequest) {
-            // Session gate: encrypted non-KE command requires active session
-            // (session was verified in decryptAndVerify, so we're good)
-            ICommand* cmd = self->findCommand(req.key);
-            if (cmd) {
-                cmd->execute(req, rsp);
-            } else {
-                rsp.status = CommandStatus::NotFound;
-            }
-        } else if (!encrypted && !isKeRequest) {
-            // Plaintext command (no session required)
-            ICommand* cmd = self->findCommand(req.key);
-            if (cmd) {
-                cmd->execute(req, rsp);
-            } else {
-                rsp.status = CommandStatus::NotFound;
-            }
-        } else {
-            rsp.status = CommandStatus::InvalidParam;
-        }
-
-        // Encode response
-        uint8_t rspPayload[32];
-        rspPayload[0] = static_cast<uint8_t>(rsp.key.cluster);
-        rspPayload[1] = rsp.key.commandId;
-        rspPayload[2] = static_cast<uint8_t>(rsp.status);
-        rspPayload[3] = rsp.dataLength;
-        if (rsp.dataLength > 0) {
-            memcpy(rspPayload + 4, rsp.data, rsp.dataLength);
-        }
-        size_t rspPayloadLen = 4 + rsp.dataLength;
-
-        uint8_t frameBuf[112];
-        size_t frameLen = 0;
-
-        if (encrypted) {
-            // Encrypt response with session key
-            if (!self->encryptAndFrame(static_cast<uint8_t>(frame.source),
-                                        SID_ENCRYPTED, rspPayload, rspPayloadLen,
-                                        frameBuf, sizeof(frameBuf), frameLen)) {
-                continue;
-            }
-        } else {
-            // Plaintext frame
-            if (!FrameCodec::frame(rspPayload, rspPayloadLen,
-                                    FrameCodec::kFlagFin, streamId,
-                                    frameBuf, sizeof(frameBuf), frameLen)) {
-                continue;
-            }
-        }
-
-        // Direct send (no TX task needed)
-        if (frame.source == CmdFrameItem::BLE && self->mBleSend) {
-            self->mBleSend(frameBuf, (uint16_t)frameLen, self->mBleCtx);
-        } else if (frame.source == CmdFrameItem::MQTT && self->mMqttSend) {
-            self->mMqttSend(frameBuf, (uint16_t)frameLen, self->mMqttCtx);
-        }
-
-        LOG_D(ats::ErrorSource::Cmd, evt::CMD_RSP, (uint32_t)rsp.status);
+        self->handleFrame(frame);
     }
 }
 
-// ---------------------------------------------------------------------------
-// Legacy processFrame — direct call (kept for compatibility)
-// ---------------------------------------------------------------------------
-
-void CommandBridge::processFrame(const uint8_t* data, uint16_t len,
-                                  void (*respCb)(const uint8_t*, uint16_t, void*),
-                                  void* ctx) {
+void CommandBridge::handleFrame(const CmdFrameItem& frame) {
     const uint8_t* payload = nullptr;
     size_t payloadLen = 0;
     uint8_t flags = 0, streamId = 0;
 
-    if (!FrameCodec::deframe(data, len, payload, payloadLen, flags, streamId)) return;
-    if (payloadLen < 3) return;
+    if (!FrameCodec::deframe(frame.data, frame.len,
+                              payload, payloadLen, flags, streamId)) {
+        LOG_W(ats::ErrorSource::Cmd, evt::CMD_BAD_FRAME, (uint32_t)frame.len);
+        return;
+    }
+
+    if (streamId == SID_ENCRYPTED) {
+        handleEncrypted(frame.source, payload, payloadLen);
+    } else {
+        handlePlaintext(frame.source, streamId, payload, payloadLen);
+    }
+}
+
+void CommandBridge::handleEncrypted(CmdFrameItem::Transport source,
+                                     const uint8_t* payload, size_t payloadLen) {
+    uint8_t plain[32];
+    size_t plainLen = 0;
+    if (!decryptAndVerify(static_cast<uint8_t>(source), payload, payloadLen,
+                           plain, sizeof(plain), plainLen)) {
+        LOG_W(ats::ErrorSource::Cmd, evt::CMD_BAD_FRAME, 0xDE);
+        return;
+    }
+    if (plainLen < 3) return;
 
     CommandRequest req;
-    req.key.cluster = static_cast<Cluster>(payload[0]);
-    req.key.commandId = payload[1];
-    req.paramsLength = payload[2];
-    if (req.paramsLength > 8) req.paramsLength = 8;
-    if (payloadLen >= 3u + req.paramsLength) {
-        memcpy(req.params, payload + 3, req.paramsLength);
+    req.key.cluster = static_cast<Cluster>(plain[0]);
+    req.key.commandId = plain[1];
+    req.paramsLength = plain[2] > sizeof(req.params) ? sizeof(req.params) : plain[2];
+    if (plainLen >= 3u + req.paramsLength) {
+        memcpy(req.params, plain + 3, req.paramsLength);
     }
+    LOG_D(ats::ErrorSource::Cmd, evt::CMD_RX,
+          ((uint32_t)req.key.cluster << 8) | req.key.commandId);
 
     CommandResponseModel rsp;
     rsp.key = req.key;
     ICommand* cmd = findCommand(req.key);
-    if (cmd) cmd->execute(req, rsp);
-    else rsp.status = CommandStatus::NotFound;
+    if (isKeyExchange(req.key)) {
+        rsp.status = CommandStatus::InvalidParam;  // a key exchange is always plaintext
+    } else if (cmd) {
+        cmd->execute(req, rsp);
+    } else {
+        rsp.status = CommandStatus::NotFound;
+    }
 
-    uint8_t rspPayload[28];
+    uint8_t rspPayload[4 + CommandResponseModel::MAX_DATA_LENGTH];
     rspPayload[0] = static_cast<uint8_t>(rsp.key.cluster);
     rspPayload[1] = rsp.key.commandId;
     rspPayload[2] = static_cast<uint8_t>(rsp.status);
     rspPayload[3] = rsp.dataLength;
-    if (rsp.dataLength > 0) memcpy(rspPayload + 4, rsp.data, rsp.dataLength);
+    memcpy(rspPayload + 4, rsp.data, rsp.dataLength);
 
-    uint8_t frameBuf[40];
+    uint8_t frameBuf[MAX_TX_FRAME];
     size_t frameLen = 0;
-    if (!FrameCodec::frame(rspPayload, 4 + rsp.dataLength,
-                           FrameCodec::kFlagFin, streamId,
-                           frameBuf, sizeof(frameBuf), frameLen)) return;
+    if (!encryptAndFrame(static_cast<uint8_t>(source), SID_ENCRYPTED,
+                          rspPayload, 4u + rsp.dataLength,
+                          frameBuf, sizeof(frameBuf), frameLen)) return;
+    sendFrame(source, frameBuf, frameLen);
+    LOG_D(ats::ErrorSource::Cmd, evt::CMD_RSP, (uint32_t)rsp.status);
+}
 
-    if (respCb) respCb(frameBuf, (uint16_t)frameLen, ctx);
+// Outside a session the only request that is carried out is the key exchange.
+// Everything else is answered with AuthRequired and never reaches a command.
+void CommandBridge::handlePlaintext(CmdFrameItem::Transport source, uint8_t streamId,
+                                     const uint8_t* payload, size_t payloadLen) {
+    if (payloadLen < 3) return;
+
+    const CommandKey key = { static_cast<Cluster>(payload[0]), payload[1] };
+    uint8_t rsp[4 + KE_RESPONSE_LEN];
+    rsp[0] = payload[0];
+    rsp[1] = payload[1];
+    rsp[3] = 0;
+
+    if (!isKeyExchange(key)) {
+        rsp[2] = static_cast<uint8_t>(CommandStatus::AuthRequired);
+        LOG_W(ats::ErrorSource::Cmd, evt::BLE_SESSION_GATE,
+              ((uint32_t)source << 16) | ((uint32_t)payload[0] << 8) | payload[1]);
+    } else if (payload[2] != 0 || payloadLen < 3 + 64) {
+        rsp[2] = static_cast<uint8_t>(CommandStatus::InvalidParam);
+    } else if (handleKeyExchange(static_cast<uint8_t>(source), payload + 3,
+                                  rsp + 4, rsp + 4 + 64)) {
+        rsp[2] = static_cast<uint8_t>(CommandStatus::Success);
+        rsp[3] = KE_RESPONSE_LEN;
+        LOG_I(ats::ErrorSource::Cmd, 0x0B1E, (uint32_t)source);
+    } else {
+        rsp[2] = static_cast<uint8_t>(CommandStatus::Error);
+    }
+
+    uint8_t frameBuf[MAX_TX_FRAME];
+    size_t frameLen = 0;
+    if (!FrameCodec::frame(rsp, 4u + rsp[3], FrameCodec::kFlagFin, streamId,
+                            frameBuf, sizeof(frameBuf), frameLen)) return;
+    sendFrame(source, frameBuf, frameLen);
+}
+
+void CommandBridge::sendFrame(CmdFrameItem::Transport source,
+                               const uint8_t* frame, size_t len) {
+    const bool ble = source == CmdFrameItem::BLE;
+    TransportSendFn fn = ble ? mBleSend : mMqttSend;
+    void* ctx = ble ? mBleCtx : mMqttCtx;
+    if (fn && !fn(frame, (uint16_t)len, ctx)) {
+        LOG_W(ats::ErrorSource::Cmd, evt::CMD_TX_FAIL, (uint32_t)len);
+    }
 }
 
 } // namespace arcana

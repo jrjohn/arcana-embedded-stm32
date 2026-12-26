@@ -10,19 +10,27 @@ Interactive CLI for testing the STM32 Command Pattern protocol over BLE.
 cd ble-cmd-test && npm install
 
 # Native BLE GATT (recommended — uses Mac built-in Bluetooth)
-node index.js --ble --auto                    # send all 8 commands
-node index.js --ble --monitor                 # interactive + serial debug monitor
-node index.js --ble --monitor --auto          # auto test + monitor
+node index.js --ble --uid <UID> --auto            # send all commands except SafeEject
+node index.js --ble --uid <UID> --monitor         # interactive + serial debug monitor
+node index.js --ble --uid <UID> --monitor --auto  # auto test + monitor
 
 # Serial dongle fallback
-node index.js --port /dev/tty.usbmodemXXX --auto
+node index.js --port /dev/tty.usbmodemXXX --uid <UID> --auto
+
+npm test                                          # host tests, no board
 ```
+
+The board accepts commands only in a session, so the tool always runs the key exchange
+first and stops if it fails. It needs the device key: `--uid <24 hex digits>` derives it
+(with `--fleet-master` for a provisioned board), `--psk <64 hex digits>` gives it directly.
+The UID is the 12 bytes at `0x1FFFF7E8`, read with the programmer; the board no longer
+tells it to a client without a session.
 
 ### Features
 - Full Arcana wire protocol (CRC-16, FrameCodec, FrameAssembler, CommandCodec)
-- 8 commands: Ping, GetFwVersion, GetCompileTime, GetModel, GetSerialNumber, GetTemperature, GetAccel, GetLight
+- 9 commands: Ping, GetFwVersion, GetCompileTime, SafeEject, GetModel, GetSerialNumber, GetTemperature, GetAccel, GetLight
 - Native BLE GATT via `noble` (`--ble`) — connects directly to HC-08 "ArcanaBLE"
-- AES-256-CCM + ECDH P-256 crypto layer (`--encrypt`, `--key-exchange`)
+- ECDH P-256 key exchange, then ChaCha20 + HMAC-SHA256 for every command
 - Serial debug monitor (`--monitor`) — real-time board log on `/dev/tty.usbserial-1120`
 - Interactive mode with ping loop, raw hex send, command repeat
 
@@ -32,9 +40,9 @@ node index.js --port /dev/tty.usbmodemXXX --auto
 | CRC-16 | `Crc16.hpp` (poly 0x8408) | `protocol.js` |
 | Frame | `FrameCodec.hpp` (0xAC DA) | `protocol.js` |
 | Reassembly | `FrameAssembler.hpp` | `protocol.js` |
-| Command | `CommandCodec` | `protocol.js` |
+| Command | `CommandBridge` | `protocol.js` |
 | Command Pattern | `ICommand` + `CommandBridge` | `commands.js` |
-| Crypto | `CryptoEngine` + `ChaCha20` | `crypto.js` |
+| Session | `CommandBridge` (`ChaCha20`, `Sha256`, uECC) | `crypto.js`, `session-executor.js` |
 | Protobuf | nanopb `arcana_cmd.pb` | `protobuf.js` |
 | BLE GATT | `Hc08Ble` (HC-08 USART2) | `ble-transport.js` (noble) |
 
@@ -83,13 +91,14 @@ python3 arcanats.py <file.ats>
 
 ## MQTT Crypto Test (`mqtt_crypto_test.py`)
 
-Send encrypted protobuf commands to STM32 via MQTT (WSS).
+Key exchange, then one encrypted command to the STM32F103 via MQTT (WSS). The protocol is
+in `arcana_session.py`; `mqtt_monitor.py` is the interactive version.
 
 ```bash
-export ARCANA_PSK=<64-char-hex>
+export ARCANA_PSK=<64-char-hex>            # the device key
+export ARCANA_TOPIC_PREFIX=<prefix>        # assigned at registration, default /arcana
 python3 mqtt_crypto_test.py --cmd ping
-python3 mqtt_crypto_test.py --cmd temperature --key-exchange
-python3 mqtt_crypto_test.py --cmd fw_version --no-encrypt
+python3 mqtt_crypto_test.py --cmd temperature
 ```
 
 ## ESP8266 Firmware (`esp8266_fw/`)

@@ -16,11 +16,12 @@
  *   - Registry: registerCommand, findCommand, getCommandCount
  *   - Lifecycle: getInstance ctor, setBleSend / setMqttSend, startTasks
  *   - submitFrame: short + long path
- *   - processFrame (legacy): plaintext deframe → execute → frame
  *   - encryptAndFrame: happy path + buffer-too-small reject
- *   - decryptAndVerify: happy + replay + bad-HMAC + short-payload
+ *   - decryptAndVerify: happy + replay + direction + bad-HMAC + short-payload
  *   - handleKeyExchange: real uECC P-256 → HKDF → session install
- *   - bridgeTask: plaintext, encrypted, KE, bad frame, command-not-found
+ *   - bridgeTask: session gate, encrypted, KE, bad frame, command-not-found
+ *
+ * The client side is session_client.hpp, which has its own key and counters.
  */
 #include <gtest/gtest.h>
 
@@ -35,6 +36,7 @@
 #include "Sha256.hpp"
 #include "ICommand.hpp"
 #include "Commands.hpp"
+#include "session_client.hpp"
 
 extern "C" {
 #include "uECC.h"
@@ -46,6 +48,10 @@ typedef void* QueueHandle_t;
 typedef uint32_t TickType_t;
 typedef BaseType_t (*XQueueReceiveFn)(QueueHandle_t, void*, TickType_t);
 extern XQueueReceiveFn g_xQueueReceiveOverride;
+
+/* Stand-in for AtsStorageServiceImpl's: counts what the SafeEject command does. */
+static int g_ejectCalls = 0;
+extern "C" void ats_safe_eject(void) { ++g_ejectCalls; }
 
 namespace arcana {
 
@@ -80,6 +86,7 @@ struct CommandBridgeTestAccess {
     static void invokeBridgeTask(CommandBridge& b) {
         CommandBridge::bridgeTask(&b);
     }
+    static void truncateRegistry(CommandBridge& b, uint8_t count) { b.mCommandCount = count; }
     static void resetSessions(CommandBridge& b) {
         for (auto& s : b.mSessions) {
             memset(s.key, 0, sizeof(s.key));
@@ -92,6 +99,8 @@ struct CommandBridgeTestAccess {
 
 } // namespace arcana
 
+extern int g_test_adc_noise;
+
 using arcana::CommandBridge;
 using arcana::CmdFrameItem;
 using arcana::ChaChaSession;
@@ -103,6 +112,8 @@ namespace SecurityCommand = arcana::SecurityCommand;
 namespace SensorCommand = arcana::SensorCommand;
 using arcana::crypto::ChaCha20;
 using arcana::crypto::Sha256;
+using testclient::Bytes;
+using testclient::SessionClient;
 
 // ───────────────────────────────────────────────────────────────────────────
 // Shared bridgeTask harness state
@@ -144,25 +155,41 @@ void resetHarness(CommandBridge& bridge) {
     CommandBridgeTestAccess::resetSessions(bridge);
 }
 
-void pushPlaintextCmd(uint8_t cluster, uint8_t cmd,
-                      const uint8_t* params, uint8_t paramLen,
-                      CmdFrameItem::Transport src) {
-    uint8_t payload[16];
-    payload[0] = cluster;
-    payload[1] = cmd;
-    payload[2] = paramLen;
-    if (paramLen) std::memcpy(payload + 3, params, paramLen);
-
+void pushFrame(const testclient::Bytes& frame, CmdFrameItem::Transport src) {
+    ASSERT_FALSE(frame.empty());
+    ASSERT_LE(frame.size(), sizeof(CmdFrameItem::data));
     CmdFrameItem item{};
-    size_t frameLen = 0;
-    bool ok = FrameCodec::frame(payload, 3u + paramLen,
-                                FrameCodec::kFlagFin,
-                                CommandBridge::SID_PLAINTEXT,
-                                item.data, sizeof(item.data), frameLen);
-    ASSERT_TRUE(ok);
-    item.len = static_cast<uint16_t>(frameLen);
+    std::memcpy(item.data, frame.data(), frame.size());
+    item.len = static_cast<uint16_t>(frame.size());
     item.source = src;
     g_pendingFrames.push_back(item);
+}
+
+/** Runs the real bridge task until the injected frames are used up. */
+void runBridge(CommandBridge& b) {
+    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
+}
+
+SessionClient makeClient(CommandBridge& b) {
+    return SessionClient(CommandBridgeTestAccess::deviceKey(b));
+}
+
+/** Key exchange over the real bridge; leaves both sides with a session. */
+void establish(CommandBridge& b, SessionClient& c, CmdFrameItem::Transport src) {
+    auto& out = src == CmdFrameItem::BLE ? g_bleOut : g_mqttOut;
+    out.clear();
+    pushFrame(c.keyExchangeRequest(), src);
+    runBridge(b);
+    ASSERT_EQ(out.size(), 1u);
+    ASSERT_TRUE(c.acceptKeyExchange(out[0]));
+    out.clear();
+}
+
+Bytes openResponse(const SessionClient& c, const Bytes& raw) {
+    Bytes plain;
+    uint8_t nonce[12];
+    EXPECT_TRUE(c.open(raw, plain, nonce));
+    return plain;
 }
 
 } // anonymous namespace
@@ -173,8 +200,8 @@ void pushPlaintextCmd(uint8_t cluster, uint8_t cmd,
 
 TEST(CommandBridgeRegistry, GetInstanceRegistersBuiltins) {
     CommandBridge& b = CommandBridge::getInstance();
-    // Constructor registers Ping, FwVer, Compile, Model, Serial, Temp, Accel, Light
-    EXPECT_GE(b.getCommandCount(), 8);
+    // Ping, FwVer, Compile, Model, Serial, Temp, Accel, Light, SafeEject
+    EXPECT_EQ(b.getCommandCount(), 9);
 }
 
 TEST(CommandBridgeRegistry, RegisterCommandRespectsMax) {
@@ -200,7 +227,7 @@ TEST(CommandBridgeRegistry, RegisterCommandRespectsMax) {
         StubCmd(12),StubCmd(13),StubCmd(14), StubCmd(15),
     };
 
-    // Fill until registerCommand returns false. Singleton starts with 8.
+    // Fill until registerCommand returns false. Singleton starts with 9.
     uint8_t startCount = b.getCommandCount();
     uint8_t added = 0;
     for (uint8_t i = 0; i < 16; ++i) {
@@ -211,6 +238,7 @@ TEST(CommandBridgeRegistry, RegisterCommandRespectsMax) {
     EXPECT_LE(b.getCommandCount(), 16u);
     EXPECT_EQ(b.getCommandCount(), startCount + added);
     EXPECT_LT(added, 16u);  // some calls must have failed → coverage of reject
+    CommandBridgeTestAccess::truncateRegistry(b, startCount);  // leave room for later tests
 }
 
 TEST(CommandBridgeRegistry, GetSensorCacheReturnsRef) {
@@ -230,82 +258,6 @@ TEST(CommandBridgeRegistry, StartTasksDoesNotCrash) {
     // function pointer is captured but not invoked (no scheduler in tests).
     b.startTasks();
     SUCCEED();
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// processFrame (legacy plaintext path)
-// ───────────────────────────────────────────────────────────────────────────
-
-namespace {
-struct LegacyResponse {
-    std::vector<uint8_t> bytes;
-};
-void legacyRespCb(const uint8_t* data, uint16_t len, void* ctx) {
-    auto* r = static_cast<LegacyResponse*>(ctx);
-    r->bytes.assign(data, data + len);
-}
-} // anonymous namespace
-
-TEST(CommandBridgeProcessFrame, PingExecutesAndFrames) {
-    CommandBridge& b = CommandBridge::getInstance();
-
-    // Build Ping frame: [System(0), Ping(1), 0]
-    uint8_t payload[3] = {0x00, SystemCommand::Ping, 0x00};
-    uint8_t frameBuf[40];
-    size_t frameLen = 0;
-    ASSERT_TRUE(FrameCodec::frame(payload, 3, FrameCodec::kFlagFin,
-                                  CommandBridge::SID_PLAINTEXT,
-                                  frameBuf, sizeof(frameBuf), frameLen));
-    LegacyResponse rsp;
-    b.processFrame(frameBuf, static_cast<uint16_t>(frameLen),
-                   legacyRespCb, &rsp);
-
-    // Expect a framed response: header(7) + [cluster,cmd,status,len,data...] + crc(2)
-    ASSERT_GE(rsp.bytes.size(), 9u + 4u);
-    const uint8_t* p = rsp.bytes.data() + FrameCodec::kHeaderSize;
-    EXPECT_EQ(p[0], 0x00);                    // System cluster
-    EXPECT_EQ(p[1], SystemCommand::Ping);
-    EXPECT_EQ(p[2], 0u);                      // Success
-    EXPECT_EQ(p[3], 4u);                      // Ping returns uint32 (tick)
-}
-
-TEST(CommandBridgeProcessFrame, UnknownCommandReturnsNotFound) {
-    CommandBridge& b = CommandBridge::getInstance();
-
-    uint8_t payload[3] = {0x00, 0xFE, 0x00};  // System / nonexistent cmd
-    uint8_t frameBuf[40];
-    size_t frameLen = 0;
-    ASSERT_TRUE(FrameCodec::frame(payload, 3, FrameCodec::kFlagFin,
-                                  CommandBridge::SID_PLAINTEXT,
-                                  frameBuf, sizeof(frameBuf), frameLen));
-    LegacyResponse rsp;
-    b.processFrame(frameBuf, static_cast<uint16_t>(frameLen), legacyRespCb, &rsp);
-
-    ASSERT_GE(rsp.bytes.size(), 9u + 4u);
-    const uint8_t* p = rsp.bytes.data() + FrameCodec::kHeaderSize;
-    EXPECT_EQ(p[2], static_cast<uint8_t>(arcana::CommandStatus::NotFound));
-}
-
-TEST(CommandBridgeProcessFrame, BadFrameIgnored) {
-    CommandBridge& b = CommandBridge::getInstance();
-    LegacyResponse rsp;
-    uint8_t junk[5] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    b.processFrame(junk, sizeof(junk), legacyRespCb, &rsp);
-    EXPECT_TRUE(rsp.bytes.empty());
-}
-
-TEST(CommandBridgeProcessFrame, ShortPayloadIgnored) {
-    CommandBridge& b = CommandBridge::getInstance();
-    // Build a valid frame with a 2-byte payload (< 3 → bail in processFrame)
-    uint8_t payload[2] = {0x00, 0x01};
-    uint8_t frameBuf[40];
-    size_t frameLen = 0;
-    ASSERT_TRUE(FrameCodec::frame(payload, 2, FrameCodec::kFlagFin,
-                                  CommandBridge::SID_PLAINTEXT,
-                                  frameBuf, sizeof(frameBuf), frameLen));
-    LegacyResponse rsp;
-    b.processFrame(frameBuf, static_cast<uint16_t>(frameLen), legacyRespCb, &rsp);
-    EXPECT_TRUE(rsp.bytes.empty());
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -338,36 +290,78 @@ void seedSession(CommandBridge& b, uint8_t source, uint8_t fill = 0x42) {
 }
 } // anonymous namespace
 
-TEST(CommandBridgeCrypto, EncryptDecryptRoundTrip) {
+/** A client that already holds the key seedSession() installed. */
+namespace {
+SessionClient seededClient(CommandBridge& b, uint8_t fill = 0x42) {
+    SessionClient c = makeClient(b);
+    uint8_t key[32];
+    std::memset(key, fill, sizeof(key));
+    c.setKey(key);
+    return c;
+}
+bool deviceAccepts(CommandBridge& b, const Bytes& raw, Bytes& plain) {
+    Bytes payload;
+    uint8_t sid = 0;
+    if (!testclient::deframe(raw, payload, sid)) return false;
+    uint8_t out[32];
+    size_t len = 0;
+    if (!CommandBridgeTestAccess::decryptAndVerify(b, 0, payload.data(), payload.size(),
+                                                   out, sizeof(out), len)) return false;
+    plain.assign(out, out + len);
+    return true;
+}
+} // anonymous namespace
+
+TEST(CommandBridgeCrypto, EachSideOpensTheOther) {
     CommandBridge& b = CommandBridge::getInstance();
     seedSession(b, 0);
+    SessionClient c = seededClient(b);
 
-    const uint8_t plain[8] = {0x01, 0x02, 0x03, 0x04, 0xAA, 0xBB, 0xCC, 0xDD};
+    const Bytes request = {0x01, 0x02, 0x03, 0x04, 0xAA, 0xBB, 0xCC, 0xDD};
+    Bytes got;
+    ASSERT_TRUE(deviceAccepts(b, c.seal(request), got));
+    EXPECT_EQ(got, request);
+
     uint8_t frameBuf[112];
     size_t frameLen = 0;
     ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
         b, 0, CommandBridge::SID_ENCRYPTED,
-        plain, sizeof(plain), frameBuf, sizeof(frameBuf), frameLen));
+        request.data(), request.size(), frameBuf, sizeof(frameBuf), frameLen));
+    EXPECT_EQ(openResponse(c, Bytes(frameBuf, frameBuf + frameLen)), request);
+}
 
-    const uint8_t* payload = nullptr;
-    size_t payloadLen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(frameBuf, frameLen,
-                                    payload, payloadLen, flags, sid));
-    EXPECT_EQ(sid, CommandBridge::SID_ENCRYPTED);
-    EXPECT_EQ(payloadLen, 12u + sizeof(plain) + 32u);
+TEST(CommandBridgeCrypto, DirectionsNeverShareANonce) {
+    CommandBridge& b = CommandBridge::getInstance();
+    seedSession(b, 0);
+    SessionClient c = seededClient(b);
 
-    // rxCounter must be < new counter — the encrypt path used counter=0
-    auto& sess = CommandBridgeTestAccess::session(b, 0);
-    sess.rxCounter = 0;  // first receive
+    const uint8_t plain[4] = {1, 2, 3, 4};
+    uint8_t frameBuf[112];
+    size_t frameLen = 0;
+    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
+        b, 0, CommandBridge::SID_ENCRYPTED, plain, sizeof(plain),
+        frameBuf, sizeof(frameBuf), frameLen));
+    Bytes opened;
+    uint8_t deviceNonce[12];
+    ASSERT_TRUE(c.open(Bytes(frameBuf, frameBuf + frameLen), opened, deviceNonce));
+    // Same counter and same tick as the client: still a different nonce.
+    EXPECT_EQ(deviceNonce[8], 1);
 
-    uint8_t plainOut[32];
-    size_t plainOutLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::decryptAndVerify(
-        b, 0, payload, payloadLen,
-        plainOut, sizeof(plainOut), plainOutLen));
-    EXPECT_EQ(plainOutLen, sizeof(plain));
-    EXPECT_EQ(0, std::memcmp(plainOut, plain, sizeof(plain)));
+    // What the device sent is not a command when it comes back.
+    Bytes got;
+    EXPECT_FALSE(deviceAccepts(b, Bytes(frameBuf, frameBuf + frameLen), got));
+}
+
+TEST(CommandBridgeCrypto, EncryptStopsBeforeTheCounterWraps) {
+    CommandBridge& b = CommandBridge::getInstance();
+    seedSession(b, 0);
+    CommandBridgeTestAccess::session(b, 0).txCounter = UINT32_MAX;
+    const uint8_t plain[4] = {1, 2, 3, 4};
+    uint8_t frameBuf[112];
+    size_t frameLen = 0;
+    EXPECT_FALSE(CommandBridgeTestAccess::encryptAndFrame(
+        b, 0, CommandBridge::SID_ENCRYPTED, plain, sizeof(plain),
+        frameBuf, sizeof(frameBuf), frameLen));
 }
 
 TEST(CommandBridgeCrypto, EncryptRejectsWhenSessionInactive) {
@@ -428,66 +422,35 @@ TEST(CommandBridgeCrypto, DecryptRejectsCipherLargerThanBuf) {
 TEST(CommandBridgeCrypto, DecryptRejectsBadHmac) {
     CommandBridge& b = CommandBridge::getInstance();
     seedSession(b, 0);
-
-    const uint8_t plain[6] = {1, 2, 3, 4, 5, 6};
-    uint8_t frameBuf[112];
-    size_t frameLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plain, sizeof(plain), frameBuf, sizeof(frameBuf), frameLen));
-
-    const uint8_t* payload = nullptr;
-    size_t payloadLen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(frameBuf, frameLen,
-                                    payload, payloadLen, flags, sid));
-
-    // Copy payload to a mutable buffer and flip the last HMAC byte
-    std::vector<uint8_t> tampered(payload, payload + payloadLen);
-    tampered.back() ^= 0xFF;
-
-    CommandBridgeTestAccess::session(b, 0).rxCounter = 0;
-    uint8_t out[32];
-    size_t outLen = 0;
-    EXPECT_FALSE(CommandBridgeTestAccess::decryptAndVerify(
-        b, 0, tampered.data(), tampered.size(), out, sizeof(out), outLen));
+    Bytes payload;
+    uint8_t sid = 0;
+    ASSERT_TRUE(testclient::deframe(seededClient(b).seal({1, 2, 3, 4, 5, 6}), payload, sid));
+    payload.back() ^= 0xFF;
+    Bytes got;
+    EXPECT_FALSE(deviceAccepts(b, testclient::frame(payload, sid), got));
 }
 
 TEST(CommandBridgeCrypto, DecryptReplayProtection) {
     CommandBridge& b = CommandBridge::getInstance();
     seedSession(b, 0);
+    SessionClient c = seededClient(b);
+    const Bytes first = c.seal({0xDE, 0xAD, 0xBE, 0xEF});
+    const Bytes second = c.seal({0xDE, 0xAD, 0xBE, 0xEF});
 
-    const uint8_t plain[4] = {0xDE, 0xAD, 0xBE, 0xEF};
-    uint8_t frameBuf[112];
-    size_t frameLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plain, sizeof(plain), frameBuf, sizeof(frameBuf), frameLen));
-    // tx counter has now advanced to 1; encrypt again uses counter=1
-    uint8_t frameBuf2[112];
-    size_t frameLen2 = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plain, sizeof(plain), frameBuf2, sizeof(frameBuf2), frameLen2));
+    Bytes got;
+    ASSERT_TRUE(deviceAccepts(b, second, got));  // counter 1
+    EXPECT_FALSE(deviceAccepts(b, second, got)) << "same frame twice";
+    EXPECT_FALSE(deviceAccepts(b, first, got)) << "older frame";
+}
 
-    const uint8_t *p1 = nullptr, *p2 = nullptr;
-    size_t p1Len = 0, p2Len = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(frameBuf,  frameLen,  p1, p1Len, flags, sid));
-    ASSERT_TRUE(FrameCodec::deframe(frameBuf2, frameLen2, p2, p2Len, flags, sid));
-
-    CommandBridgeTestAccess::session(b, 0).rxCounter = 0;
-
-    // Decrypt #2 first (counter=1, becomes rxCounter)
-    uint8_t out[32];
-    size_t outLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::decryptAndVerify(
-        b, 0, p2, p2Len, out, sizeof(out), outLen));
-    EXPECT_EQ(CommandBridgeTestAccess::session(b, 0).rxCounter, 1u);
-
-    // Now replay #1 (counter=0) → must reject as old
-    EXPECT_FALSE(CommandBridgeTestAccess::decryptAndVerify(
-        b, 0, p1, p1Len, out, sizeof(out), outLen));
+TEST(CommandBridgeCrypto, FirstFrameCannotBeReplayed) {
+    // The first frame has counter 0, which used to be accepted again and again.
+    CommandBridge& b = CommandBridge::getInstance();
+    seedSession(b, 0);
+    const Bytes first = seededClient(b).seal({0xDE, 0xAD, 0xBE, 0xEF});
+    Bytes got;
+    ASSERT_TRUE(deviceAccepts(b, first, got));
+    EXPECT_FALSE(deviceAccepts(b, first, got));
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -505,6 +468,20 @@ int clientRng(uint8_t* dest, unsigned size) {
     return 1;
 }
 } // anonymous namespace
+
+#ifndef ARCANA_CONTROL_OLD
+TEST(CommandBridgeKeyExchange, RefusedWhenTheNoiseSourceIsStuck) {
+    CommandBridge& b = CommandBridge::getInstance();
+    CommandBridgeTestAccess::resetSessions(b);
+    uECC_set_rng(clientRng);
+    uint8_t clientPriv[32], clientPub[64], serverPub[64], authTag[32];
+    ASSERT_EQ(1, uECC_make_key(clientPub, clientPriv, uECC_secp256r1()));
+    g_test_adc_noise = 0;
+    EXPECT_FALSE(CommandBridgeTestAccess::handleKeyExchange(b, 0, clientPub, serverPub, authTag));
+    g_test_adc_noise = 1;
+    EXPECT_FALSE(b.hasSession(0));
+}
+#endif
 
 TEST(CommandBridgeKeyExchange, ServerInstallsSessionAndAuthTagMatches) {
     CommandBridge& b = CommandBridge::getInstance();
@@ -553,35 +530,169 @@ TEST(CommandBridgeKeyExchange, ServerInstallsSessionAndAuthTagMatches) {
 // bridgeTask end-to-end via injected queue
 // ───────────────────────────────────────────────────────────────────────────
 
-TEST(CommandBridgeBridgeTask, PlaintextPingDispatchesAndResponds) {
-    CommandBridge& b = CommandBridge::getInstance();
-    resetHarness(b);
-
-    pushPlaintextCmd(0x00, SystemCommand::Ping, nullptr, 0, CmdFrameItem::BLE);
-
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
-
-    ASSERT_EQ(g_bleOut.size(), 1u);
-    // Response should decode as a frame
-    const auto& out = g_bleOut[0];
-    const uint8_t* p = nullptr;
-    size_t plen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(out.data(), out.size(), p, plen, flags, sid));
-    EXPECT_EQ(p[0], 0x00);                    // System cluster
-    EXPECT_EQ(p[1], SystemCommand::Ping);
-    EXPECT_EQ(p[2], 0u);                      // Success
+namespace {
+/** Counts executions, so a test can tell "refused" from "ran, then refused". */
+struct ProbeCommand : arcana::ICommand {
+    int runs = 0;
+    arcana::CommandKey getKey() const override { return { Cluster::Device, 0x7E }; }
+    void execute(const arcana::CommandRequest&, arcana::CommandResponseModel& rsp) override {
+        ++runs;
+        rsp.status = arcana::CommandStatus::Success;
+    }
+};
+ProbeCommand& probe(CommandBridge& b) {
+    static ProbeCommand p;
+    static const bool registered = b.registerCommand(&p);
+    EXPECT_TRUE(registered);
+    return p;
 }
 
-TEST(CommandBridgeBridgeTask, PlaintextRoutesByTransport) {
+/** Sends one plaintext request over the real bridge and returns the status. */
+int plaintextStatus(CommandBridge& b, const Bytes& request, CmdFrameItem::Transport src) {
+    auto& out = src == CmdFrameItem::BLE ? g_bleOut : g_mqttOut;
+    out.clear();
+    pushFrame(testclient::frame(request, 0x00), src);
+    runBridge(b);
+    Bytes p;
+    uint8_t sid = 0xFF;
+    if (out.size() != 1 || !testclient::deframe(out[0], p, sid) || p.size() < 4) return -1;
+    EXPECT_EQ(sid, 0x00);
+    EXPECT_EQ(p[0], request[0]);
+    EXPECT_EQ(p[1], request[1]);
+    EXPECT_EQ(p.size(), 4u) << "no data may leave the device outside a session";
+    return p[2];
+}
+} // anonymous namespace
+
+// These two transports used to run any command that arrived in plaintext. The
+// README promises a session gate, so the expectation is now the refusal.
+TEST(CommandBridgeSessionGate, PlaintextCommandIsRefusedWithoutSession) {
+    CommandBridge& b = CommandBridge::getInstance();
+    for (auto src : {CmdFrameItem::BLE, CmdFrameItem::MQTT}) {
+        resetHarness(b);
+        probe(b).runs = 0;
+        EXPECT_EQ(plaintextStatus(b, {0x02, 0x7E, 0x00}, src),
+                  static_cast<int>(arcana::CommandStatus::AuthRequired));
+        EXPECT_EQ(probe(b).runs, 0);
+        EXPECT_EQ(plaintextStatus(b, {0x02, 0x02, 0x00}, src),  // GetSerialNumber
+                  static_cast<int>(arcana::CommandStatus::AuthRequired));
+    }
+}
+
+TEST(CommandBridgeSessionGate, PlaintextCommandIsRefusedDuringASession) {
     CommandBridge& b = CommandBridge::getInstance();
     resetHarness(b);
+    SessionClient c = makeClient(b);
+    establish(b, c, CmdFrameItem::BLE);
+    probe(b).runs = 0;
+    EXPECT_EQ(plaintextStatus(b, {0x02, 0x7E, 0x00}, CmdFrameItem::BLE),
+              static_cast<int>(arcana::CommandStatus::AuthRequired));
+    EXPECT_EQ(probe(b).runs, 0);
 
-    pushPlaintextCmd(0x00, SystemCommand::Ping, nullptr, 0, CmdFrameItem::MQTT);
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
+    // The session itself still works, and the same command runs inside it.
+    pushFrame(c.seal({0x02, 0x7E, 0x00}), CmdFrameItem::BLE);
+    g_bleOut.clear();
+    runBridge(b);
+    EXPECT_EQ(probe(b).runs, 1);
+    ASSERT_EQ(g_bleOut.size(), 1u);
+    EXPECT_EQ(openResponse(c, g_bleOut[0])[2], 0u);
+}
 
-    EXPECT_TRUE(g_bleOut.empty());
-    EXPECT_EQ(g_mqttOut.size(), 1u);
+TEST(CommandBridgeSessionGate, UnknownPlaintextCommandDoesNotRevealTheRegistry) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    EXPECT_EQ(plaintextStatus(b, {0x00, 0xFE, 0x00}, CmdFrameItem::BLE),
+              static_cast<int>(arcana::CommandStatus::AuthRequired));
+}
+
+TEST(CommandBridgeSessionGate, ShortKeyExchangeIsInvalidParam) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    EXPECT_EQ(plaintextStatus(b, {0x04, 0x01, 0x00, 0xAA}, CmdFrameItem::BLE),
+              static_cast<int>(arcana::CommandStatus::InvalidParam));
+    EXPECT_FALSE(b.hasSession(0));
+}
+
+TEST(CommandBridgeSessionGate, SessionOfOneTransportDoesNotOpenTheOther) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    SessionClient c = makeClient(b);
+    establish(b, c, CmdFrameItem::BLE);
+    pushFrame(c.seal({0x00, 0x01, 0x00}), CmdFrameItem::MQTT);
+    runBridge(b);
+    EXPECT_TRUE(g_mqttOut.empty());
+}
+
+TEST(CommandBridgeSessionGate, SafeEjectRunsInsideASessionOnly) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    g_ejectCalls = 0;
+    EXPECT_EQ(plaintextStatus(b, {0x00, 0x04, 0x00}, CmdFrameItem::MQTT),
+              static_cast<int>(arcana::CommandStatus::AuthRequired));
+    EXPECT_EQ(g_ejectCalls, 0);
+
+    SessionClient c = makeClient(b);
+    establish(b, c, CmdFrameItem::MQTT);
+    pushFrame(c.seal({0x00, 0x04, 0x00}), CmdFrameItem::MQTT);
+    runBridge(b);
+    EXPECT_EQ(g_ejectCalls, 1);
+}
+
+TEST(CommandBridgeSessionGate, ReplayedCommandRunsOnce) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    SessionClient c = makeClient(b);
+    establish(b, c, CmdFrameItem::BLE);
+    probe(b).runs = 0;
+    const Bytes cmd = c.seal({0x02, 0x7E, 0x00});
+    pushFrame(cmd, CmdFrameItem::BLE);
+    pushFrame(cmd, CmdFrameItem::BLE);
+    runBridge(b);
+    EXPECT_EQ(probe(b).runs, 1);
+    EXPECT_EQ(g_bleOut.size(), 1u);
+}
+
+// Known answers shared with tools/ (Python and Node.js check the same file).
+TEST(CommandBridgeVectors, DeviceSideMatchesTheSharedVectors) {
+    auto v = testclient::loadVectors(COMMAND_VECTORS);
+    ASSERT_FALSE(v.empty()) << COMMAND_VECTORS;
+
+    uint8_t pub[64], shared[32], key[32], auth[128], tag[32];
+    const uECC_Curve curve = uECC_secp256r1();
+    ASSERT_EQ(1, uECC_compute_public_key(v["device_private"].data(), pub, curve));
+    EXPECT_EQ(Bytes(pub, pub + 64), v["device_public"]);
+    ASSERT_EQ(1, uECC_shared_secret(v["client_public"].data(),
+                                    v["device_private"].data(), shared, curve));
+    Sha256::hkdf(shared, 32, v["device_key"].data(), 32,
+                 reinterpret_cast<const uint8_t*>("ARCANA-SESSION"), 14, key, 32);
+    EXPECT_EQ(Bytes(key, key + 32), v["session_key"]);
+    std::memcpy(auth, pub, 64);
+    std::memcpy(auth + 64, v["client_public"].data(), 64);
+    Sha256::hmac(v["device_key"].data(), 32, auth, sizeof(auth), tag);
+    EXPECT_EQ(Bytes(tag, tag + 32), v["auth_tag"]);
+
+    // The real bridge opens the client frame of the vectors and runs it.
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    auto& sess = CommandBridgeTestAccess::session(b, 0);
+    std::memcpy(sess.key, key, 32);
+    sess.active = true;
+    pushFrame(v["command_frame"], CmdFrameItem::BLE);
+    runBridge(b);
+    ASSERT_EQ(g_bleOut.size(), 1u);
+
+    // Its answer has the plaintext and the nonce layout of the vectors; only
+    // the tick (nonce bytes 4..7) depends on when it was sent.
+    SessionClient c = makeClient(b);
+    c.setKey(key);
+    Bytes fromVector, fromBridge;
+    uint8_t n1[12], n2[12];
+    ASSERT_TRUE(c.open(v["response_frame"], fromVector, n1));
+    ASSERT_TRUE(c.open(g_bleOut[0], fromBridge, n2));
+    EXPECT_EQ(fromVector, v["response_plain"]);
+    EXPECT_EQ(fromBridge, fromVector);
+    EXPECT_EQ(0, std::memcmp(n1, n2, 4));
+    EXPECT_EQ(0, std::memcmp(n1 + 8, n2 + 8, 4));
 }
 
 TEST(CommandBridgeBridgeTask, BadFrameIgnored) {
@@ -617,59 +728,21 @@ TEST(CommandBridgeBridgeTask, ShortPlaintextPayloadSkipped) {
     EXPECT_TRUE(g_bleOut.empty());
 }
 
-TEST(CommandBridgeBridgeTask, UnknownCommandReturnsNotFound) {
-    CommandBridge& b = CommandBridge::getInstance();
-    resetHarness(b);
-
-    pushPlaintextCmd(0x00, 0xFE, nullptr, 0, CmdFrameItem::BLE);
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
-
-    ASSERT_EQ(g_bleOut.size(), 1u);
-    const uint8_t* p = nullptr;
-    size_t plen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(g_bleOut[0].data(), g_bleOut[0].size(),
-                                    p, plen, flags, sid));
-    EXPECT_EQ(p[2], static_cast<uint8_t>(arcana::CommandStatus::NotFound));
-}
-
 TEST(CommandBridgeBridgeTask, EncryptedRoundTripExecutesCommand) {
     CommandBridge& b = CommandBridge::getInstance();
     resetHarness(b);
+    SessionClient c = makeClient(b);
+    establish(b, c, CmdFrameItem::BLE);
 
-    // Pre-install a session for source 0 (BLE)
-    seedSession(b, 0, 0x55);
+    pushFrame(c.seal({0x00, SystemCommand::Ping, 0x00}), CmdFrameItem::BLE);
+    runBridge(b);
 
-    // Build encrypted command request: [System, Ping, 0]
-    uint8_t plainCmd[3] = {0x00, SystemCommand::Ping, 0x00};
-    uint8_t frameBuf[112];
-    size_t frameLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plainCmd, sizeof(plainCmd), frameBuf, sizeof(frameBuf), frameLen));
-
-    CmdFrameItem item{};
-    std::memcpy(item.data, frameBuf, frameLen);
-    item.len = static_cast<uint16_t>(frameLen);
-    item.source = CmdFrameItem::BLE;
-    g_pendingFrames.push_back(item);
-
-    // bridgeTask will try to verify the incoming frame's nonce against
-    // rxCounter — but our encryptAndFrame already advanced txCounter past 0,
-    // so reset rxCounter to 0 to let bridgeTask receive counter=0 cleanly.
-    CommandBridgeTestAccess::session(b, 0).rxCounter = 0;
-
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
-
-    // Response framed back as SID_ENCRYPTED
     ASSERT_EQ(g_bleOut.size(), 1u);
-    const uint8_t* p = nullptr;
-    size_t plen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(g_bleOut[0].data(), g_bleOut[0].size(),
-                                    p, plen, flags, sid));
-    EXPECT_EQ(sid, CommandBridge::SID_ENCRYPTED);
-    EXPECT_GE(plen, 12u + 1u + 32u);
+    const Bytes rsp = openResponse(c, g_bleOut[0]);
+    ASSERT_EQ(rsp.size(), 8u);          // [cluster][cmd][status][len=4][tick]
+    EXPECT_EQ(rsp[1], SystemCommand::Ping);
+    EXPECT_EQ(rsp[2], 0u);
+    EXPECT_EQ(rsp[3], 4u);
 }
 
 TEST(CommandBridgeBridgeTask, EncryptedBadFrameContinues) {
@@ -677,41 +750,34 @@ TEST(CommandBridgeBridgeTask, EncryptedBadFrameContinues) {
     resetHarness(b);
     seedSession(b, 0, 0x77);
 
-    // Build a proper encrypted frame, then corrupt the HMAC tail
-    uint8_t plainCmd[3] = {0x00, SystemCommand::Ping, 0x00};
-    uint8_t frameBuf[112];
-    size_t frameLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plainCmd, sizeof(plainCmd), frameBuf, sizeof(frameBuf), frameLen));
-    // Corrupt last byte (HMAC) — the inner CRC is over the frame body, so we
-    // need a frame whose CRC matches but inner HMAC is wrong. Easiest: rebuild
-    // a frame with a tampered inner payload.
-    const uint8_t* origPayload = nullptr;
-    size_t origPlen = 0;
-    uint8_t f = 0, s = 0;
-    ASSERT_TRUE(FrameCodec::deframe(frameBuf, frameLen, origPayload, origPlen, f, s));
-
-    std::vector<uint8_t> tampered(origPayload, origPayload + origPlen);
-    tampered.back() ^= 0xFF;
-
-    uint8_t reframed[112];
-    size_t reframedLen = 0;
-    ASSERT_TRUE(FrameCodec::frame(tampered.data(), tampered.size(),
-                                  FrameCodec::kFlagFin, CommandBridge::SID_ENCRYPTED,
-                                  reframed, sizeof(reframed), reframedLen));
-
-    CmdFrameItem item{};
-    std::memcpy(item.data, reframed, reframedLen);
-    item.len = static_cast<uint16_t>(reframedLen);
-    item.source = CmdFrameItem::BLE;
-    g_pendingFrames.push_back(item);
-
-    CommandBridgeTestAccess::session(b, 0).rxCounter = 0;
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
-
-    // No response — decryptAndVerify rejected
+    // Right CRC, wrong HMAC.
+    Bytes payload;
+    uint8_t sid = 0;
+    ASSERT_TRUE(testclient::deframe(
+        seededClient(b, 0x77).seal({0x00, SystemCommand::Ping, 0x00}), payload, sid));
+    payload.back() ^= 0xFF;
+    pushFrame(testclient::frame(payload, sid), CmdFrameItem::BLE);
+    runBridge(b);
     EXPECT_TRUE(g_bleOut.empty());
+}
+
+TEST(CommandBridgeBridgeTask, EncryptedShortCommandIgnored) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    seedSession(b, 0, 0x77);
+    pushFrame(seededClient(b, 0x77).seal({0x00, 0x01}), CmdFrameItem::BLE);
+    runBridge(b);
+    EXPECT_TRUE(g_bleOut.empty());
+}
+
+TEST(CommandBridgeBridgeTask, RefusedTransportSendDoesNotStopTheTask) {
+    CommandBridge& b = CommandBridge::getInstance();
+    resetHarness(b);
+    b.setBleSend([](const uint8_t*, uint16_t, void*) { return false; }, nullptr);
+    pushFrame(testclient::frame({0x00, 0x01, 0x00}, 0x00), CmdFrameItem::BLE);
+    pushFrame(testclient::frame({0x00, 0x01, 0x00}, 0x00), CmdFrameItem::MQTT);
+    runBridge(b);
+    EXPECT_EQ(g_mqttOut.size(), 1u);
 }
 
 TEST(CommandBridgeBridgeTask, KeyExchangeResponseSent) {
@@ -797,101 +863,26 @@ TEST(CommandBridgeBridgeTask, EncryptedUnknownCommandReturnsNotFound) {
     CommandBridge& b = CommandBridge::getInstance();
     resetHarness(b);
     seedSession(b, 0, 0xAA);
-
-    // Encrypted request for a non-existent command
-    uint8_t plainCmd[3] = {
-        static_cast<uint8_t>(Cluster::Sensor), 0xFE, 0x00
-    };
-    uint8_t frameBuf[112];
-    size_t frameLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plainCmd, sizeof(plainCmd), frameBuf, sizeof(frameBuf), frameLen));
-
-    CmdFrameItem item{};
-    std::memcpy(item.data, frameBuf, frameLen);
-    item.len = static_cast<uint16_t>(frameLen);
-    item.source = CmdFrameItem::BLE;
-    g_pendingFrames.push_back(item);
-
-    CommandBridgeTestAccess::session(b, 0).rxCounter = 0;
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
-
-    // Encrypted response is sent — decrypt and check status field
+    SessionClient c = seededClient(b, 0xAA);
+    pushFrame(c.seal({static_cast<uint8_t>(Cluster::Sensor), 0xFE, 0x00}), CmdFrameItem::BLE);
+    runBridge(b);
     ASSERT_EQ(g_bleOut.size(), 1u);
-    const uint8_t* rspPayload = nullptr;
-    size_t rspPlen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(g_bleOut[0].data(), g_bleOut[0].size(),
-                                    rspPayload, rspPlen, flags, sid));
-    EXPECT_EQ(sid, CommandBridge::SID_ENCRYPTED);
-
-    // Decrypt the response payload — it carries the NotFound status
-    auto& sess = CommandBridgeTestAccess::session(b, 0);
-    sess.rxCounter = 0;  // accept any counter
-    uint8_t plainRsp[32];
-    size_t plainRspLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::decryptAndVerify(
-        b, 0, rspPayload, rspPlen, plainRsp, sizeof(plainRsp), plainRspLen));
-    EXPECT_GE(plainRspLen, 4u);
-    EXPECT_EQ(plainRsp[2], static_cast<uint8_t>(arcana::CommandStatus::NotFound));
+    EXPECT_EQ(openResponse(c, g_bleOut[0])[2],
+              static_cast<uint8_t>(arcana::CommandStatus::NotFound));
 }
 
 TEST(CommandBridgeBridgeTask, EncryptedKeyExchangeRejectedAsInvalidParam) {
     CommandBridge& b = CommandBridge::getInstance();
     resetHarness(b);
-
-    // Pre-install a (bogus) session so decryptAndVerify can run.
     seedSession(b, 0, 0x99);
-
-    // The KE-over-encrypted branch fires when:
-    //   * outer payloadLen >= 3 + 64 (= 67), where outer payloadLen is the
-    //     deframed BLE-frame body (12 nonce + cipherLen + 32 hmac).
-    //   * The decrypted command is Security/KeyExchange with paramsLength=0.
-    //   * streamId == SID_ENCRYPTED → clientPub is forced to nullptr,
-    //     producing InvalidParam (chicken-and-egg).
-    //
-    // To satisfy outer payloadLen ≥ 67 we need cipherLen ≥ 23, so the
-    // plaintext must be at least 23 bytes. Pad after the 3-byte command
-    // header so plainBuf[2] (paramsLength) stays 0.
-    uint8_t plain[24] = {0};
-    plain[0] = static_cast<uint8_t>(Cluster::Security);
-    plain[1] = SecurityCommand::KeyExchange;
-    plain[2] = 0;
-    // bytes 3..23 are payload pad (irrelevant — clientPub never read)
-
-    uint8_t frameBuf[112];
-    size_t frameLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::encryptAndFrame(
-        b, 0, CommandBridge::SID_ENCRYPTED,
-        plain, sizeof(plain), frameBuf, sizeof(frameBuf), frameLen));
-
-    CmdFrameItem item{};
-    std::memcpy(item.data, frameBuf, frameLen);
-    item.len = static_cast<uint16_t>(frameLen);
-    item.source = CmdFrameItem::BLE;
-    g_pendingFrames.push_back(item);
-
-    CommandBridgeTestAccess::session(b, 0).rxCounter = 0;
-    EXPECT_THROW(CommandBridgeTestAccess::invokeBridgeTask(b), StopBridgeTask);
-
-    // Encrypted response should be emitted with status = InvalidParam.
+    SessionClient c = seededClient(b, 0x99);
+    Bytes req(24, 0);
+    req[0] = static_cast<uint8_t>(Cluster::Security);
+    req[1] = SecurityCommand::KeyExchange;
+    pushFrame(c.seal(req), CmdFrameItem::BLE);
+    runBridge(b);
     ASSERT_EQ(g_bleOut.size(), 1u);
-    const uint8_t* rspPayload = nullptr;
-    size_t rspPlen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(g_bleOut[0].data(), g_bleOut[0].size(),
-                                    rspPayload, rspPlen, flags, sid));
-    EXPECT_EQ(sid, CommandBridge::SID_ENCRYPTED);
-
-    auto& sess = CommandBridgeTestAccess::session(b, 0);
-    sess.rxCounter = 0;
-    uint8_t plainRsp[32];
-    size_t plainRspLen = 0;
-    ASSERT_TRUE(CommandBridgeTestAccess::decryptAndVerify(
-        b, 0, rspPayload, rspPlen, plainRsp, sizeof(plainRsp), plainRspLen));
-    EXPECT_GE(plainRspLen, 4u);
-    EXPECT_EQ(plainRsp[2],
+    EXPECT_EQ(openResponse(c, g_bleOut[0])[2],
               static_cast<uint8_t>(arcana::CommandStatus::InvalidParam));
 }
 

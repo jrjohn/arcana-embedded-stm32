@@ -21,6 +21,8 @@
  *   - pushSensorJson: snprintf + send
  *   - pushSensorEncrypted: protobuf encode + ChaCha20 + frame wrap + send
  */
+#include <set>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -33,6 +35,10 @@
 #include "FrameCodec.hpp"
 #include "ChaCha20.hpp"
 #include "RegistrationServiceImpl.hpp"
+#include "session_client.hpp"
+
+/* The SafeEject command of the real CommandBridge calls into the storage service. */
+extern "C" void ats_safe_eject(void) {}
 
 namespace arcana {
 namespace ble {
@@ -78,6 +84,8 @@ using arcana::SensorDataModel;
 using arcana::LightDataModel;
 using arcana::Observable;
 using arcana::ServiceStatus;
+
+extern int g_test_adc_noise;
 
 /* Collaborator wiring — production does this in AppContainer::wireServices(). */
 static const bool sWired = [] {
@@ -241,6 +249,7 @@ TEST(BleServiceTest, PushSensorJsonHandlesNegativeTemp) {
 
 TEST(BleServiceTest, PushSensorEncryptedProducesValidFrame) {
     resetState();
+    ASSERT_EQ(ServiceStatus::OK, ble().init());           // draws the nonce salt
     BleServiceTestAccess::setTemp(ble(), 21.0f);
     BleServiceTestAccess::setAccel(ble(), 1, 2, 3);
     BleServiceTestAccess::setLight(ble(), 100, 50);
@@ -265,7 +274,42 @@ TEST(BleServiceTest, PushSensorEncryptedProducesValidFrame) {
     EXPECT_EQ(0x20, sid);                                 // sensor stream
     EXPECT_EQ(FrameCodec::kFlagFin, flags);
     ASSERT_GE(payloadLen, 12u);                           // [nonce:12][cipher:N]
+
+    // Only the holder of the comm key gets the readings back.
+    testclient::Bytes plain(payload + 12, payload + payloadLen);
+    int32_t f[7] = {};
+    EXPECT_FALSE(testclient::decodeSensor(plain, f)) << "readings are on the air in clear";
+    arcana::crypto::ChaCha20::crypt(
+        arcana::reg::RegistrationServiceImpl::getInstance().getCommKey(),
+        payload, 0, plain.data(), static_cast<uint16_t>(plain.size()));
+    ASSERT_TRUE(testclient::decodeSensor(plain, f));
+    EXPECT_EQ(f[1], 210); EXPECT_EQ(f[2], 1); EXPECT_EQ(f[3], 2);
+    EXPECT_EQ(f[4], 3);   EXPECT_EQ(f[5], 100); EXPECT_EQ(f[6], 50);
 }
+
+TEST(BleServiceTest, SensorNonceIsNotOnlyTheTick) {
+    std::set<std::vector<uint8_t>> salts;
+    for (int boot = 0; boot < 3; ++boot) {
+        resetState();
+        ASSERT_EQ(ServiceStatus::OK, ble().init());
+        BleServiceTestAccess::pushSensorEncrypted(ble());
+        const auto& frame = Hc08Ble::getInstance().sentBytes().at(0);
+        // frame header 7, tick 4, salt 8
+        EXPECT_TRUE(salts.insert({frame.begin() + 11, frame.begin() + 19}).second) << "boot " << boot;
+    }
+}
+
+#ifndef ARCANA_CONTROL_OLD
+TEST(BleServiceTest, NoRandomNoSensorStream) {
+    resetState();
+    g_test_adc_noise = 0;
+    ble().init();
+    BleServiceTestAccess::pushSensorEncrypted(ble());
+    EXPECT_TRUE(Hc08Ble::getInstance().sentBytes().empty());
+    g_test_adc_noise = 1;
+    ble().init();
+}
+#endif
 
 // ── taskLoop drives one iteration via the Hc08Ble stop-after-polls hook ────
 //

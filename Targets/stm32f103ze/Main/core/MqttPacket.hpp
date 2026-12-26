@@ -92,26 +92,44 @@ public:
         return pos;
     }
 
+    /**
+     * Fixed + variable header of a PUBLISH whose payload is written by the caller.
+     * Returns the header length, or 0 (nothing written) when header + payload
+     * would not fit in bufSz.
+     */
+    static uint16_t buildPublishHeader(uint8_t* buf, uint16_t bufSz,
+                                        const char* topic, uint16_t payloadLen,
+                                        uint8_t qos = 0, uint16_t packetId = 0,
+                                        bool retain = false) {
+        uint16_t tLen = (uint16_t)strlen(topic);
+        uint32_t remLen = 2u + tLen + payloadLen;
+        if (qos > 0) remLen += 2;  // packet ID
+        uint8_t remBytes[4];
+        uint16_t remSz = encodeRemLen(remBytes, remLen);
+        if (1u + remSz + remLen > bufSz) return 0;
+
+        uint16_t pos = 0;
+        buf[pos++] = 0x30 | ((qos & 0x03) << 1) | (retain ? 1 : 0);
+        memcpy(buf + pos, remBytes, remSz); pos += remSz;
+        pos += writeStr(buf + pos, topic);
+        if (qos > 0) {
+            buf[pos++] = (uint8_t)(packetId >> 8);
+            buf[pos++] = (uint8_t)(packetId);
+        }
+        return pos;
+    }
+
+    /** Returns the packet length, or 0 when the packet would not fit in bufSz. */
     static uint16_t buildPublish(uint8_t* buf, uint16_t bufSz,
                                   const char* topic,
                                   const uint8_t* payload, uint16_t payloadLen,
                                   uint8_t qos = 0, uint16_t packetId = 0,
                                   bool retain = false) {
-        uint16_t tLen = (uint16_t)strlen(topic);
-        uint32_t remLen = 2 + tLen + payloadLen;
-        if (qos > 0) remLen += 2;  // packet ID
-        uint16_t pos = 0;
-        buf[pos++] = 0x30 | ((qos & 0x03) << 1) | (retain ? 1 : 0);
-        pos += encodeRemLen(buf + pos, remLen);
-        buf[pos++] = (uint8_t)(tLen >> 8);
-        buf[pos++] = (uint8_t)(tLen);
-        memcpy(buf + pos, topic, tLen); pos += tLen;
-        if (qos > 0) {
-            buf[pos++] = (uint8_t)(packetId >> 8);
-            buf[pos++] = (uint8_t)(packetId);
-        }
-        memcpy(buf + pos, payload, payloadLen); pos += payloadLen;
-        return pos;
+        uint16_t pos = buildPublishHeader(buf, bufSz, topic, payloadLen,
+                                          qos, packetId, retain);
+        if (pos == 0) return 0;
+        memcpy(buf + pos, payload, payloadLen);
+        return pos + payloadLen;
     }
 
     static uint16_t buildSubscribe(uint8_t* buf, uint16_t bufSz,
