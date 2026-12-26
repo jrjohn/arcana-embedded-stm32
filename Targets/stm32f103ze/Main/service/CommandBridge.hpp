@@ -32,7 +32,7 @@ struct CmdFrameItem {
 struct ChaChaSession {
     uint8_t key[32] = {};
     uint32_t txCounter = 0;
-    uint32_t rxCounter = 0;
+    uint32_t rxCounter = 0;   // lowest counter still acceptable
     bool active = false;
 };
 
@@ -44,7 +44,7 @@ struct ChaChaSession {
  * Zero mbedtls dependency.
  *
  * StreamId routing:
- *   0x00 = plaintext binary command (backward compatible)
+ *   0x00 = plaintext: key exchange only, anything else gets AuthRequired
  *   0x10 = ChaCha20 + HMAC encrypted command
  *   0x20 = ChaCha20 encrypted sensor stream (BleServiceImpl)
  */
@@ -53,6 +53,16 @@ public:
     static constexpr uint8_t SID_PLAINTEXT = 0x00;
     static constexpr uint8_t SID_ENCRYPTED = 0x10;
     static constexpr uint8_t SID_SENSOR    = 0x20;
+
+    /** Nonce byte 8 tells the two directions apart (they share one session key). */
+    static constexpr uint8_t NONCE_DIR_OFFSET = 8;
+    static constexpr uint8_t NONCE_DIR_CLIENT = 0;
+    static constexpr uint8_t NONCE_DIR_DEVICE = 1;
+
+    /** Key exchange response data: [serverPub:64][authTag:32] */
+    static constexpr uint8_t KE_RESPONSE_LEN = 96;
+    /** Longest frame handed to a transport (the key exchange response). */
+    static constexpr uint16_t MAX_TX_FRAME = 4 + KE_RESPONSE_LEN + FrameCodec::kOverhead;
 
     /** Transport send function */
     typedef bool (*TransportSendFn)(const uint8_t* data, uint16_t len, void* ctx);
@@ -74,12 +84,6 @@ public:
 
     /** Start bridge task */
     void startTasks();
-
-    /**
-     * Legacy: process a frame directly (callback-based, no queue).
-     */
-    void processFrame(const uint8_t* data, uint16_t len,
-                      void (*respCb)(const uint8_t*, uint16_t, void*), void* ctx);
 
     uint8_t getCommandCount() const { return mCommandCount; }
 
@@ -126,6 +130,16 @@ private:
     void* mMqttCtx;
 
     // Internal helpers
+    static bool isKeyExchange(CommandKey key) {
+        return key.cluster == Cluster::Security &&
+               key.commandId == SecurityCommand::KeyExchange;
+    }
+    void handleFrame(const CmdFrameItem& frame);
+    void handleEncrypted(CmdFrameItem::Transport source,
+                         const uint8_t* payload, size_t payloadLen);
+    void handlePlaintext(CmdFrameItem::Transport source, uint8_t streamId,
+                         const uint8_t* payload, size_t payloadLen);
+    void sendFrame(CmdFrameItem::Transport source, const uint8_t* frame, size_t len);
     bool handleKeyExchange(uint8_t source, const uint8_t* clientPub,
                            uint8_t* serverPub, uint8_t* authTag);
     bool encryptAndFrame(uint8_t source, uint8_t streamId,

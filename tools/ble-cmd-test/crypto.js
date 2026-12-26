@@ -1,12 +1,10 @@
 /**
  * @file crypto.js
- * @brief Arcana crypto stack — ChaCha20, AES-256-CCM CryptoEngine, ECDH P-256 KeyExchange
+ * @brief Client side of the F103 command session: ECDH P-256, ChaCha20, HMAC-SHA256
  *
- * Ported from STM32 C++ implementation:
- *   ChaCha20.hpp       — RFC 7539 stream cipher (key derivation)
- *   CryptoEngine.hpp   — AES-256-CCM with nonce prefix + counter
- *   KeyExchangeManager — ECDH P-256, HKDF-SHA256, HMAC-SHA256
- *   DeviceKey.hpp      — Per-device key = ChaCha20(fleet_master, uid, 0)
+ * Counterpart of CommandBridge (session, key exchange) and DeviceKey.hpp
+ * (per-device key = ChaCha20(fleet_master, uid, 0)). Known answers:
+ * Tests/vectors/command_session.txt, checked by crypto.test.js.
  */
 
 import crypto from 'node:crypto';
@@ -111,105 +109,6 @@ export function deriveDeviceKey(fleetMaster, uid) {
   return deviceKey;
 }
 
-// ─── CryptoEngine (AES-256-CCM) ────────────────────────────────────────────
-
-export const KEY_LEN = 32;
-export const TAG_LEN = 8;
-export const COUNTER_LEN = 4;
-export const CRYPTO_OVERHEAD = COUNTER_LEN + TAG_LEN; // 12
-const NONCE_PREFIX_LEN = 9;
-
-export class CryptoEngine {
-  /**
-   * @param {Buffer|string} key 32-byte key (or 64-char hex string)
-   */
-  constructor(key) {
-    if (typeof key === 'string') key = Buffer.from(key, 'hex');
-    if (key.length !== KEY_LEN) throw new Error(`Key must be ${KEY_LEN} bytes`);
-
-    this.key = key;
-
-    // Nonce prefix = SHA256(key || "ARCANA")[0:9]
-    const h = crypto.createHash('sha256');
-    h.update(key);
-    h.update(Buffer.from('ARCANA'));
-    this.noncePrefix = h.digest().subarray(0, NONCE_PREFIX_LEN);
-
-    this.txCounter = 0;
-    this.rxCounter = -1; // uninitialized
-  }
-
-  _buildNonce(counter) {
-    const nonce = Buffer.alloc(13);
-    this.noncePrefix.copy(nonce, 0);
-    nonce.writeUInt32LE(counter, NONCE_PREFIX_LEN);
-    return nonce;
-  }
-
-  /**
-   * Encrypt plaintext. Returns [counter:4 LE][ciphertext:N][tag:8].
-   * @param {Buffer} plaintext
-   * @returns {Buffer}
-   */
-  encrypt(plaintext) {
-    if (this.txCounter >= 0xFFFFFFFF) throw new Error('Nonce exhaustion');
-
-    const counter = this.txCounter++;
-    const nonce = this._buildNonce(counter);
-
-    const cipher = crypto.createCipheriv('aes-256-ccm', this.key, nonce, {
-      authTagLength: TAG_LEN,
-    });
-
-    const ciphertext = Buffer.concat([
-      cipher.update(plaintext),
-      cipher.final(),
-    ]);
-    const tag = cipher.getAuthTag();
-
-    // Envelope: [counter:4 LE][ciphertext][tag:8]
-    const out = Buffer.alloc(COUNTER_LEN + ciphertext.length + TAG_LEN);
-    out.writeUInt32LE(counter, 0);
-    ciphertext.copy(out, COUNTER_LEN);
-    tag.copy(out, COUNTER_LEN + ciphertext.length);
-    return out;
-  }
-
-  /**
-   * Decrypt envelope [counter:4 LE][ciphertext:N][tag:8].
-   * @param {Buffer} data
-   * @returns {Buffer} plaintext
-   */
-  decrypt(data) {
-    if (data.length < CRYPTO_OVERHEAD) throw new Error('Too short');
-
-    const counter = data.readUInt32LE(0);
-
-    // Replay protection
-    if (this.rxCounter >= 0 && counter <= this.rxCounter) {
-      throw new Error(`Replay: ${counter} <= ${this.rxCounter}`);
-    }
-
-    const nonce = this._buildNonce(counter);
-    const ciphertextLen = data.length - COUNTER_LEN - TAG_LEN;
-    const ciphertext = data.subarray(COUNTER_LEN, COUNTER_LEN + ciphertextLen);
-    const tag = data.subarray(COUNTER_LEN + ciphertextLen);
-
-    const decipher = crypto.createDecipheriv('aes-256-ccm', this.key, nonce, {
-      authTagLength: TAG_LEN,
-    });
-    decipher.setAuthTag(tag);
-
-    const plaintext = Buffer.concat([
-      decipher.update(ciphertext),
-      decipher.final(),
-    ]);
-
-    this.rxCounter = counter;
-    return plaintext;
-  }
-}
-
 // ─── HKDF-SHA256 (single-block, max 32 bytes output) ───────────────────────
 
 function hmacSha256(key, data) {
@@ -240,8 +139,14 @@ export const CHACHA_OVERHEAD = NONCE_LEN + HMAC_LEN; // 44
 /**
  * Lightweight encrypted session — matches STM32 CommandBridge ChaChaSession.
  * Encrypt: [nonce:12][ciphertext:N][hmac:32]
- * Nonce:   [counter:4 LE][tick:4 LE][zeros:4]
+ * Nonce:   [counter:4 LE][tick:4 LE][direction:1][zeros:3]
+ * Both directions use the session key; the direction byte (0 = client,
+ * 1 = device) keeps their nonces apart.
  */
+const NONCE_DIR_OFFSET = 8;
+const NONCE_DIR_CLIENT = 0;
+const NONCE_DIR_DEVICE = 1;
+
 export class ChaChaSession {
   constructor(key) {
     if (typeof key === 'string') key = Buffer.from(key, 'hex');
@@ -253,12 +158,12 @@ export class ChaChaSession {
   /**
    * Encrypt: returns [nonce:12][ciphertext:N][hmac:32]
    */
-  encrypt(plaintext) {
-    // Build nonce: [counter:4 LE][tick:4 LE][zeros:4]
-    const nonce = Buffer.alloc(12);
-    const counter = this.txCounter++;
-    nonce.writeUInt32LE(counter, 0);
-    nonce.writeUInt32LE(Math.floor(Date.now() / 1000) & 0xFFFFFFFF, 4);
+  encrypt(plaintext, tick = Math.floor(Date.now() / 1000) >>> 0) {
+    if (this.txCounter >= 0xFFFFFFFF) throw new Error('Counter used up — run the key exchange again');
+    const nonce = Buffer.alloc(NONCE_LEN);
+    nonce.writeUInt32LE(this.txCounter++, 0);
+    nonce.writeUInt32LE(tick, 4);
+    nonce[NONCE_DIR_OFFSET] = NONCE_DIR_CLIENT;
 
     // ChaCha20 encrypt
     const ciphertext = Buffer.from(plaintext);
@@ -289,6 +194,10 @@ export class ChaChaSession {
       throw new Error('HMAC verification failed');
     }
 
+    if (nonce[NONCE_DIR_OFFSET] !== NONCE_DIR_DEVICE) {
+      throw new Error('Device does not mark its direction — update the firmware');
+    }
+
     // Replay protection
     const rxCounter = nonce.readUInt32LE(0);
     if (this.rxCounter >= 0 && rxCounter <= this.rxCounter) {
@@ -310,11 +219,12 @@ export class ChaChaSession {
  * No AES-256-CCM, no protobuf — pure binary + ChaCha20.
  */
 export class ChaChaKeyExchangeClient {
-  constructor(deviceKey) {
+  constructor(deviceKey, privateKey = null) {
     this.deviceKey = (typeof deviceKey === 'string')
       ? Buffer.from(deviceKey, 'hex') : deviceKey;
     this.ecdh = crypto.createECDH('prime256v1');
-    this.ecdh.generateKeys();
+    if (privateKey) this.ecdh.setPrivateKey(privateKey);
+    else this.ecdh.generateKeys();
     this.sessionEngine = null;
   }
 
@@ -349,75 +259,8 @@ export class ChaChaKeyExchangeClient {
 
     // Session key = HKDF-SHA256(shared, device_key, "ARCANA-SESSION")
     const sessionKey = hkdfSha256(sharedSecret, this.deviceKey, Buffer.from('ARCANA-SESSION'));
-    console.log(`  [KE] Session key: ${sessionKey.subarray(0, 8).toString('hex')}...`);
 
     this.sessionEngine = new ChaChaSession(sessionKey);
     return this.sessionEngine;
-  }
-}
-
-// ─── ECDH P-256 Key Exchange (client side) ──────────────────────────────────
-
-export class KeyExchangeClient {
-  /**
-   * @param {CryptoEngine} pskEngine CryptoEngine initialized with device PSK
-   * @param {Buffer} psk Raw 32-byte PSK
-   */
-  constructor(pskEngine, psk) {
-    this.pskEngine = pskEngine;
-    this.psk = psk;
-    this.sessionEngine = null;
-
-    // Generate ephemeral P-256 keypair
-    this.ecdh = crypto.createECDH('prime256v1');
-    this.ecdh.generateKeys();
-  }
-
-  /**
-   * Get client public key as 64 bytes (x || y, big-endian).
-   * Node.js ECDH returns 65 bytes (0x04 || x || y), strip the prefix.
-   */
-  getClientPubKey() {
-    const uncompressed = this.ecdh.getPublicKey();
-    return uncompressed.subarray(1); // strip 0x04 prefix → 64 bytes
-  }
-
-  /**
-   * Process KeyExchange response from server.
-   * @param {Buffer} payload 96 bytes = serverPub(64) + authTag(32)
-   * @returns {{ sessionEngine: CryptoEngine } | null}
-   */
-  processResponse(payload) {
-    if (payload.length !== 96) {
-      console.error(`[KE] Bad payload size: ${payload.length}`);
-      return null;
-    }
-
-    const serverPub = payload.subarray(0, 64);
-    const authTag = payload.subarray(64, 96);
-    const clientPub = this.getClientPubKey();
-
-    // Verify auth tag: HMAC-SHA256(PSK, serverPub || clientPub)
-    const authData = Buffer.concat([serverPub, clientPub]);
-    const expectedTag = hmacSha256(this.psk, authData);
-    if (!crypto.timingSafeEqual(authTag, expectedTag)) {
-      console.error('[KE] Auth tag MISMATCH — possible MITM!');
-      return null;
-    }
-    console.log('  [KE] Auth tag verified OK');
-
-    // Compute ECDH shared secret
-    // Server pub needs 0x04 prefix for Node.js
-    const serverPubFull = Buffer.concat([Buffer.from([0x04]), serverPub]);
-    const sharedSecret = this.ecdh.computeSecret(serverPubFull);
-
-    // Derive session key: HKDF-SHA256(sharedSecret, PSK, "ARCANA-SESSION", 32)
-    const sessionKey = hkdfSha256(sharedSecret, this.psk, Buffer.from('ARCANA-SESSION'));
-
-    console.log(`  [KE] Session key: ${sessionKey.subarray(0, 8).toString('hex')}...`);
-
-    // Create session CryptoEngine
-    this.sessionEngine = new CryptoEngine(sessionKey);
-    return { sessionEngine: this.sessionEngine };
   }
 }

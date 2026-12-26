@@ -6,7 +6,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "node index.js --port /dev/tty.usbmodemFD5612E58D241"
+    "test": "node --test"
   },
   "dependencies": {
     "@abandonware/noble": "^1.9.2-26",

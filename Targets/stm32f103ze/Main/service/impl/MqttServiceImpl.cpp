@@ -15,16 +15,10 @@
 #include "SystemClock.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
-#ifdef ARCANA_CMD_CRYPTO
-#include "arcana_cmd.pb.h"
-#include <pb_encode.h>
-#include <pb_decode.h>
-#endif
 #include <cstdio>
 #include <cstring>
 
 extern "C" volatile uint8_t g_exfat_ready;
-extern "C" void ats_safe_eject(void);
 
 namespace arcana {
 namespace mqtt {
@@ -215,12 +209,33 @@ bool MqttServiceImpl::mqttPublishRaw(const char* topic, const char* payload) {
 }
 
 bool MqttServiceImpl::mqttPublishBin(const char* topic, const uint8_t* data, uint16_t dataLen) {
-    Esp8266& esp = input.Wifi->getEsp();
     uint16_t pid = mNextPacketId++;
     uint8_t pkt[192];
     uint16_t len = MqttPacket::buildPublish(pkt, sizeof(pkt), topic, data, dataLen,
                                              1, pid);  // QoS 1
-    if (len > sizeof(pkt)) return false;
+    if (len == 0) return false;  // does not fit
+    return sendPublishAndWaitAck(pkt, len, pid);
+}
+
+bool MqttServiceImpl::mqttPublishHex(const char* topic, const uint8_t* data, uint16_t dataLen) {
+    // Hex is written straight into the packet: one buffer on the bridge task's
+    // stack. Room for the longest frame plus topic (47) and MQTT header (7).
+    uint8_t pkt[CommandBridge::MAX_TX_FRAME * 2 + sizeof(sTopicRsp) + 8];
+    if (dataLen > CommandBridge::MAX_TX_FRAME) return false;  // never truncate
+    uint16_t pid = mNextPacketId++;
+    uint16_t pos = MqttPacket::buildPublishHeader(pkt, sizeof(pkt), topic,
+                                                   dataLen * 2, 1, pid);
+    if (pos == 0) return false;
+    static const char hex[] = "0123456789ABCDEF";
+    for (uint16_t i = 0; i < dataLen; i++) {
+        pkt[pos++] = hex[data[i] >> 4];
+        pkt[pos++] = hex[data[i] & 0x0F];
+    }
+    return sendPublishAndWaitAck(pkt, pos, pid);
+}
+
+bool MqttServiceImpl::sendPublishAndWaitAck(const uint8_t* pkt, uint16_t len, uint16_t pid) {
+    Esp8266& esp = input.Wifi->getEsp();
     if (!sendMqttPacket(pkt, len)) return false;
 
     // Wait for PUBACK (QoS 1 delivery confirmation)
@@ -569,88 +584,6 @@ void MqttServiceImpl::processIncomingMqtt() {
         sendMqttPacket(ack, 4);
     }
 
-    const char* p = (const char*)payload;
-
-    // Safe eject command
-    if (payloadLen == 5 && memcmp(p, "eject", 5) == 0) {
-        LOG_I(ats::ErrorSource::Mqtt, 0x0020);
-        ats_safe_eject();
-        return;
-    }
-
-#ifdef ARCANA_ECDH_ENABLED
-    // Intercept KeyExchange in MQTT task context
-    {
-        const uint8_t* framePayload = nullptr;
-        size_t framePayloadLen = 0;
-        uint8_t flags = 0, sid = 0;
-
-        if (FrameCodec::deframe(reinterpret_cast<const uint8_t*>(p), payloadLen,
-                                 framePayload, framePayloadLen, flags, sid)) {
-            uint8_t plain[arcana_CmdRequest_size];
-            size_t plainLen = 0;
-            auto& bridge = CommandBridge::getInstance();
-
-            if (bridge.mEncryptionEnabled &&
-                bridge.mCrypto.decrypt(framePayload, framePayloadLen,
-                                        plain, sizeof(plain), plainLen)) {
-                arcana_CmdRequest msg = arcana_CmdRequest_init_zero;
-                pb_istream_t stream = pb_istream_from_buffer(plain, plainLen);
-                if (pb_decode(&stream, arcana_CmdRequest_fields, &msg) &&
-                    msg.cluster == static_cast<uint32_t>(Cluster::Security) &&
-                    msg.command == SecurityCommand::KeyExchange &&
-                    msg.payload.size == KeyExchangeManager::kPubKeyLen) {
-
-                    LOG_I(ats::ErrorSource::Cmd, 0x0B20);
-
-                    uint8_t serverPub[64], authTag[32];
-                    if (bridge.mKeyExchange.performKeyExchange(
-                            1 /*MQTT*/, 0, msg.payload.bytes, serverPub, authTag)) {
-
-                        arcana_CmdResponse rspMsg = arcana_CmdResponse_init_zero;
-                        rspMsg.cluster = static_cast<uint32_t>(Cluster::Security);
-                        rspMsg.command = SecurityCommand::KeyExchange;
-                        rspMsg.status = 0;
-                        rspMsg.payload.size = 96;
-                        memcpy(rspMsg.payload.bytes, serverPub, 64);
-                        memcpy(rspMsg.payload.bytes + 64, authTag, 32);
-
-                        uint8_t pbBuf[arcana_CmdResponse_size];
-                        pb_ostream_t ostream = pb_ostream_from_buffer(pbBuf, sizeof(pbBuf));
-                        if (pb_encode(&ostream, arcana_CmdResponse_fields, &rspMsg)) {
-                            uint8_t encBuf[arcana_CmdResponse_size + CryptoEngine::kOverhead];
-                            size_t encLen = 0;
-                            if (bridge.mCrypto.encrypt(pbBuf, ostream.bytes_written,
-                                                        encBuf, sizeof(encBuf), encLen)) {
-                                uint8_t frameBuf[TxItem::MAX_DATA];
-                                size_t frameLen = 0;
-                                if (FrameCodec::frame(encBuf, encLen,
-                                                       FrameCodec::kFlagFin, sid,
-                                                       frameBuf, sizeof(frameBuf), frameLen)) {
-                                    char hexBuf[TxItem::MAX_DATA * 2 + 1];
-                                    for (size_t i = 0; i < frameLen && i < TxItem::MAX_DATA; i++) {
-                                        static const char hex[] = "0123456789ABCDEF";
-                                        hexBuf[i * 2]     = hex[frameBuf[i] >> 4];
-                                        hexBuf[i * 2 + 1] = hex[frameBuf[i] & 0x0F];
-                                    }
-                                    hexBuf[frameLen * 2] = '\0';
-                                    mqttPublishRaw(TOPIC_RSP, hexBuf);
-
-                                    bridge.mKeyExchange.installPendingSession(1, 0);
-                                    LOG_I(ats::ErrorSource::Cmd, 0x0B21);
-                                }
-                            }
-                        }
-                    } else {
-                        LOG_W(ats::ErrorSource::Cmd, 0x0B22);
-                    }
-                    return;
-                }
-            }
-        }
-    }
-#endif
-
     // Submit to CommandBridge frame queue
     if (payloadLen > 0 && payloadLen <= CmdFrameItem::MAX_DATA) {
         CommandBridge::getInstance().submitFrame(payload, payloadLen,
@@ -660,7 +593,7 @@ void MqttServiceImpl::processIncomingMqtt() {
     // Also publish via observable
     uint16_t obsLen = payloadLen > MqttCommandModel::MAX_DATA
                       ? MqttCommandModel::MAX_DATA : payloadLen;
-    memcpy(mCmdModel.data, p, obsLen);
+    memcpy(mCmdModel.data, payload, obsLen);
     mCmdModel.length = (uint8_t)obsLen;
     mCmdModel.updateTimestamp();
     mCmdObs.publish(&mCmdModel);
@@ -671,17 +604,7 @@ void MqttServiceImpl::processIncomingMqtt() {
 bool MqttServiceImpl::mqttSendFn(const uint8_t* data, uint16_t len, void* ctx) {
     MqttServiceImpl* self = static_cast<MqttServiceImpl*>(ctx);
     if (!self->mMqttConnected) return false;
-
-    char hexPayload[130];
-    uint16_t hLen = len > 64 ? 64 : len;
-    for (uint16_t i = 0; i < hLen; i++) {
-        static const char hex[] = "0123456789ABCDEF";
-        hexPayload[i * 2]     = hex[data[i] >> 4];
-        hexPayload[i * 2 + 1] = hex[data[i] & 0x0F];
-    }
-    hexPayload[hLen * 2] = '\0';
-
-    return self->mqttPublishRaw(TOPIC_RSP, hexPayload);
+    return self->mqttPublishHex(TOPIC_RSP, data, len);
 }
 
 } // namespace mqtt

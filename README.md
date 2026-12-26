@@ -127,19 +127,16 @@ flowchart TB
         ASM["FrameAssembler<br/>state machine"]
         SUBMIT_BLE["submitFrame(BLE)"]
         SUBMIT_MQTT["submitFrame(MQTT)"]
-        RXQ["RX Frame Queue<br/>(8 slots)"]
+        RXQ["RX Frame Queue<br/>(4 slots)"]
     end
 
     subgraph BRIDGE["CommandBridge"]
         TASK_RX["bridgeTask<br/>xQueueReceive (blocking)"]
         DEFRAME["FrameCodec::deframe()<br/>CRC-16 verify + sid extract"]
-        EXEC["Command Execute<br/>8 registered commands"]
-        FRAME["FrameCodec::frame()<br/>echo request sid"]
-    end
-
-    subgraph TX["TX Pipeline"]
-        TXQ["TX Queue<br/>(8 slots)"]
-        TASK_TX["txTask<br/>route by transport"]
+        GATE["Session gate<br/>sid 0x00: key exchange only<br/>sid 0x10: verify + decrypt"]
+        EXEC["Command Execute<br/>9 registered commands"]
+        FRAME["Encrypt + FrameCodec::frame()"]
+        SEND["sendFrame()<br/>route by transport"]
     end
 
     subgraph TRANSPORT["Transport Layer"]
@@ -160,12 +157,12 @@ flowchart TB
     SUBMIT_MQTT --> RXQ
     RXQ --> TASK_RX
     TASK_RX --> DEFRAME
-    DEFRAME --> EXEC
+    DEFRAME --> GATE
+    GATE --> EXEC
     EXEC --> FRAME
-    FRAME --> TXQ
-    TXQ --> TASK_TX
-    TASK_TX -->|"BLE"| HC08
-    TASK_TX -->|"MQTT"| ESP
+    FRAME --> SEND
+    SEND -->|"BLE"| HC08
+    SEND -->|"MQTT, hex text"| ESP
     HC08 <--> APP
     ESP <--> CLOUD
 ```
@@ -180,8 +177,7 @@ HC-08 BLE 4.0 splits frames larger than 20 bytes across multiple UART IDLE event
 | **Fragmentation** (MTU splits) | State machine accumulates bytes across multiple IDLE events |
 | **Concatenation** (multi-frame) | Scans for `0xAC DA` magic, loops to extract all frames |
 | **Corruption** (bad CRC) | `FrameCodec::deframe()` rejects, logs `[CMD] Bad frame` |
-| **Out-of-order** | Response echoes request `sid` — phone matches by sequence |
-| **Backpressure** | Ring buffer drops bytes when full; TX queue drops when full |
+| **Backpressure** | Ring buffer drops bytes when full; the RX queue drops frames when full |
 
 #### Registered Commands
 
@@ -190,6 +186,7 @@ HC-08 BLE 4.0 splits frames larger than 20 bytes across multiple UART IDLE event
 | System 0x00 | 0x01 | Ping | tick:4LE |
 | System 0x00 | 0x02 | GetFirmwareVersion | `__DATE__` string |
 | System 0x00 | 0x03 | GetCompileDateTime | `__DATE__ __TIME__` |
+| System 0x00 | 0x04 | SafeEject | none; stops recording and closes the database |
 | Device 0x02 | 0x01 | GetDeviceModel | "STM32F103ZE" |
 | Device 0x02 | 0x02 | GetSerialNumber | UID 12-byte hex |
 | Sensor 0x01 | 0x02 | GetTemperature | temp*10:2LE |
@@ -203,15 +200,49 @@ New commands register once in CommandBridge, available on BLE + MQTT simultaneou
 
 | sid | Direction | Meaning |
 |-----|-----------|---------|
-| `0x00` | RX/TX | Plaintext binary command (backward-compatible) |
-| `0x10` | RX/TX | ChaCha20 + HMAC-SHA256 encrypted command |
+| `0x00` | RX/TX | Key exchange in clear. Any other request is answered with status `AuthRequired` (5) and not executed |
+| `0x10` | RX/TX | ChaCha20 + HMAC-SHA256 encrypted command, needs a session |
 | `0x20` | TX (push) | ChaCha20 encrypted sensor stream (BleServiceImpl 1Hz) |
 
 BLE sensor push (1Hz, sid=0x20) — ChaCha20 encrypted + FrameCodec, decoded by `tools/ble-sensor-monitor.js`:
 ```
-[FrameCodec: magic=0xAC DA, sid=0x20, len=26]
-payload: ChaCha20{ temp:i16 ax:i16 ay:i16 az:i16 als:u16 ps:u16 }
+[FrameCodec: magic=0xAC DA, sid=0x20]
+payload: [nonce:12] ChaCha20{ protobuf SensorData: temp_x10 ax ay az als ps }
 ```
+The sensor stream is encrypted but carries no authentication tag, and its nonce is the
+RTOS tick, which starts again at every boot.
+
+#### Command Session
+
+1. The client sends its P-256 public key in clear (sid 0x00, cluster 0x04, command 0x01).
+2. The device answers with its own ephemeral public key and HMAC-SHA256(device key, both
+   public keys). A client that holds the device key knows it talks to that device.
+3. Both sides derive the session key: HKDF-SHA256(ECDH secret, salt = device key).
+4. Every command and response is `[nonce:12][ChaCha20 ciphertext][HMAC-SHA256:32]` on sid 0x10.
+
+| Property | How |
+|----------|-----|
+| No command without a session | Checked in `CommandBridge` before the command is looked up, the same for BLE and MQTT |
+| Replay | The nonce starts with a counter. Each counter value is accepted once, and never a lower one |
+| Two directions, one key | Nonce byte 8 is 0 from the client and 1 from the device. The device refuses frames that carry its own mark |
+| One session per transport | One for BLE, one for MQTT. A new key exchange replaces the old session |
+| MQTT responses | Published as hex text. The longest frame (the 109-byte key exchange response) fits; a frame that would not fit is refused, not cut |
+
+The key exchange request itself is not authenticated: a stranger cannot get a usable session
+without the device key, but can end the current one.
+
+**Updating.** The frame version stays 1. Firmware up to 1.2.12 executed plaintext commands and
+cut MQTT responses at 64 bytes, so these belong together:
+
+| You have | What happens | What to do |
+|----------|--------------|------------|
+| New firmware, client that sends plaintext commands | `AuthRequired`, nothing is executed | Update the client: key exchange first |
+| New firmware, older client that already uses a session over BLE | Works | — |
+| New firmware, client that publishes the text `eject` | Ignored | Send SafeEject (0x00, 0x04) in a session |
+| Older firmware, tools from this version | The tools say that the firmware must be updated | Update the firmware |
+
+Known answers for the whole session are in `Tests/vectors/command_session.txt`; the C++ host
+tests, `tools/tests` and `tools/ble-cmd-test` check the same file.
 
 ### Display Abstraction Layer
 
@@ -355,7 +386,7 @@ Shared/                                 # Cross-target library (.cpp auto-globbe
 | **Event-Driven LCD** | xTaskNotify render (no timer polling), dirty flag optimization |
 | **BLE 4.0** | HC-08 transparent UART, ChaCha20 encrypted sensor push (sid=0x20) + FrameCodec commands |
 | **Frame Reassembly** | FrameAssembler state machine handles BLE MTU=20 fragmentation + concatenation |
-| **CommandBridge** | RX/TX queue architecture — BLE + MQTT share one command registry + crypto path, 8 commands |
+| **CommandBridge** | RX queue + bridge task — BLE + MQTT share one command registry + crypto path, 9 commands |
 | **NTP Clock** | ESP8266 UDP NTP, RTC restore from device.ats on boot |
 
 ### Security Architecture
@@ -364,7 +395,7 @@ Shared/                                 # Cross-target library (.cpp auto-globbe
 Device                                    Server
   │                                         │
   │ fleet_master (flash)                    │ COMPANY_PRIV (env var)
-  │   → device_key (TOFU + BLE PSK)        │
+  │   → device_key (TOFU + session auth)   │
   │                                         │
   │ ═══ Registration (HTTPS, one round-trip) ═══
   │                                         │
@@ -378,16 +409,16 @@ Device                                    Server
   │ ═══ Communication (no daemon needed) ═══
   │                                         │
   │ MQTT sensor: ChaCha20(comm_key)         │ Client: query DB → derive comm_key
-  │ MQTT command: ChaCha20+HMAC(comm_key)   │ (same crypto path as BLE)
-  │ BLE: ChaCha20+HMAC(session key)         │
+  │ Commands (BLE, MQTT): key exchange,     │ Client: needs the device_key
+  │   then ChaCha20+HMAC(session key)       │
 ```
 
 | Layer | Protection |
 |-------|-----------|
 | Transport | TLS/SSL (MQTT 8883, HTTPS registration, OTA, upload) — ESP8266 `AT+CIPSTART="SSL"` does **not** verify the server certificate; registration authenticity comes from the ECDSA check below |
-| Sensor data | ChaCha20 + comm_key (rotates on re-register) |
+| Sensor data | ChaCha20 + comm_key (rotates on re-register), encrypted but not authenticated |
 | Commands | ChaCha20 + HMAC-SHA256 + session key (BLE and MQTT share identical path) |
-| BLE | Session gate — ECDH required before any communication |
+| Command access | Session gate — no command runs before an ECDH key exchange, on BLE and MQTT alike |
 | Key exchange | ECDH P-256 via micro-ecc (BLE/MQTT session path has no mbedtls; registration HKDF/HMAC uses mbedtls md+sha256) |
 | Server auth | ECDSA signature on server_pub (company private key), verified on-device with `uECC_verify`; bad signature rejects registration |
 | Key storage | Device: flash KeyStore (A/B key pages, CRC-32 checked). RDP Level 1 must be set at provisioning — this repo does not set it |
@@ -421,7 +452,7 @@ Bugs / vulnerabilities / code smells / duplication are reported per build on the
 
 ### Test Suite
 
-43 test executables (ctest, 43/43 passing on 2026-12-10), Google Test v1.14.0, all running on host (x86/ARM64):
+43 test executables (ctest, 43/43 passing on 2026-12-26), Google Test v1.14.0, all running on host (x86/ARM64):
 
 | Test | Covers |
 |------|--------|
@@ -538,16 +569,16 @@ Firmware was rebuilt clean between every phase; all 42 host tests stayed green e
 | **Toast repaint-on-top** | Correct tradeoff for ILI9341 without framebuffer (150KB > 64KB RAM) |
 | **MQTT via ViewModel dirty** | Single render task writes LCD — eliminates FSMC race condition |
 | **Cross-platform ArcanaTS** | PAL interfaces work on STM32/ESP32/Linux |
-| **Shared CommandBridge** | RX/TX queue decoupling — bridgeTask processes, txTask sends, zero blocking |
+| **Shared CommandBridge** | RX queue decouples the transports; bridgeTask processes and sends the response itself |
 | **BLE frame reassembly** | Ring buffer (ISR) → FrameAssembler (task) → submitFrame — lock-free pipeline |
 | **BLE sensor push encrypted** | 1Hz ChaCha20+FrameCodec (sid=0x20) via HC-08, decoded by ble-sensor-monitor.js |
 | **Unified BLE/MQTT crypto** | Zero mbedtls — uECC+ChaCha20+HMAC-SHA256, 41B/session, same path for both transports |
 | **ECG decoupled (EcgSampleCallback)** | AtsStorageService → callback → Controller → View, no cross-layer import |
 | **Static allocation** | No malloc, predictable memory, no fragmentation |
 | **Registration-embedded ECDH** | Key exchange in one HTTP round-trip, no runtime daemon needed |
-| **PFS (Perfect Forward Secrecy)** | Ephemeral device keypair discarded after registration |
+| **Forward secrecy of command sessions** | Both sides use a fresh key pair per session. This does not hold for the registration comm_key: the server derives its key pair from COMPANY_PRIV |
 | **DB has zero secrets** | Only device_pub + count stored; comm_key derived on-the-fly from COMPANY_PRIV |
-| **BLE session gate** | ECDH required before any BLE communication (same entry point as MQTT) |
+| **Command session gate** | No command runs before an ECDH key exchange (same entry point for BLE and MQTT) |
 | **Structured logging** | All 111 printf migrated to LOG_* event codes — flows to Serial/ATS/Syslog |
 | **TLS everywhere** | MQTT, registration, OTA, upload all use SSL/TLS |
 | **micro-ecc (uECC)** | Lightweight P-256 ECDH (~600B stack vs mbedtls ~1.5KB) — fits in MQTT task |
@@ -624,13 +655,13 @@ penalty was over-weighted). Other dimensions untouched by the rename.
 - [x] Proper MVVM wiring (View → ViewModel → Service)
 - [x] HC-08 BLE 4.0 driver + sensor JSON streaming
 - [x] Shared CommandBridge (BLE + MQTT use same commands)
-- [x] BLE frame reassembly + ring buffer + RX/TX queue architecture
-- [x] 8 registered commands (System/Device/Sensor clusters)
+- [x] BLE frame reassembly + ring buffer + RX queue architecture
+- [x] 9 registered commands (System/Device/Sensor clusters)
 - [x] Display Abstraction Layer (IDisplay, Adapter, Widgets, Toast, ViewManager)
 - [x] MQTT status via ViewModel dirty (eliminates LCD race condition)
 - [x] ArcanaTS partial block encryption fix
 - [x] Migrate all printf → ArcanaLog structured event codes (111 → 0)
-- [x] BLE session gate (ECDH required before communication)
+- [x] Command session gate (ECDH required before any command, BLE and MQTT)
 - [x] TLS everywhere (OTA, upload, registration)
 - [x] Registration-embedded ECDH key exchange (micro-ecc uECC P-256)
 - [x] ECDSA server authentication (company private key signing, verified on-device)

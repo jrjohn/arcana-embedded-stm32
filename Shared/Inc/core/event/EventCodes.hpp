@@ -227,6 +227,7 @@ static const uint16_t CMD_BRIDGE_START      = 0x0B11;
 static const uint16_t CMD_BAD_FRAME         = 0x0B12;
 static const uint16_t CMD_RX               = 0x0B13;
 static const uint16_t CMD_RSP              = 0x0B14;
+static const uint16_t CMD_TX_FAIL           = 0x0B15;  // transport refused the response or it was not acknowledged
 
 // ---------------------------------------------------------------------------
 // Upload  (0x0C00 - 0x0CFF)

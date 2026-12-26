@@ -459,6 +459,8 @@ add_executable(test_command_bridge
 target_include_directories(test_command_bridge PRIVATE
     ${COMMON_INCS} ${F103_COMMON} ${F103_SVC_INC} ${F103_CMD_INC})
 target_link_libraries(test_command_bridge PRIVATE GTest::gtest_main)
+target_compile_definitions(test_command_bridge PRIVATE
+    COMMAND_VECTORS="${CMAKE_SOURCE_DIR}/vectors/command_session.txt")
 
 # ── test_ble (BleServiceImpl + Hc08Ble mock + CommandBridge) ─────────────────
 # BleServiceImpl pulls in CommandBridgeImpl (real, with uECC) and a stub

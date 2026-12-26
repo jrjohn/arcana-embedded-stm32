@@ -52,6 +52,7 @@ namespace SystemCommand {
     constexpr uint8_t Ping             = 0x01;
     constexpr uint8_t GetFwVersion     = 0x02;
     constexpr uint8_t GetCompileTime   = 0x03;
+    constexpr uint8_t SafeEject        = 0x04;
 }
 
 namespace SensorCommand {

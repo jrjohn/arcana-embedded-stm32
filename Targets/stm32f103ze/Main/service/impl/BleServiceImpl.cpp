@@ -60,7 +60,7 @@ void BleServiceImpl::stop() {
 }
 
 // ---------------------------------------------------------------------------
-// Transport send callback — CommandBridge TX task calls this
+// Transport send callback — the CommandBridge task calls this
 // ---------------------------------------------------------------------------
 
 bool BleServiceImpl::bleSendFn(const uint8_t* data, uint16_t len, void* ctx) {
@@ -80,7 +80,7 @@ void BleServiceImpl::bleTask(void* param) {
     self->mBle.setDataMode(true);
     LOG_I(ats::ErrorSource::Ble, evt::BLE_TRANSPORT_READY);
 
-    // Start CommandBridge tasks (RX + TX processing)
+    // Start CommandBridge tasks (decode, execute, respond)
     CommandBridge::getInstance().startTasks();
     LOG_I(ats::ErrorSource::Ble, evt::BLE_CMD_COUNT,
           (uint32_t)CommandBridge::getInstance().getCommandCount());

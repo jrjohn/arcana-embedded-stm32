@@ -9,10 +9,25 @@
 #include "stm32f1xx_hal.h"
 #include "ff.h"
 #include "MqttServiceImpl.hpp"
+#include "MqttPacket.hpp"
 #include "Esp8266.hpp"
 #include "SystemClock.hpp"
 #include "AtsStorageServiceImpl.hpp"
 #include "WifiServiceImpl.hpp"
+#include "CommandBridge.hpp"
+#include "session_client.hpp"
+
+typedef BaseType_t (*XQueueSendFn)(QueueHandle_t, const void*, TickType_t);
+typedef BaseType_t (*XQueueReceiveFn)(QueueHandle_t, void*, TickType_t);
+extern XQueueSendFn    g_xQueueSendOverride;
+extern XQueueReceiveFn g_xQueueReceiveOverride;
+
+namespace arcana {
+struct CommandBridgeTestAccess {
+    static void bridgeTask(CommandBridge& b) { CommandBridge::bridgeTask(&b); }
+    static const uint8_t* deviceKey(CommandBridge& b) { return b.mDeviceKey; }
+};
+}
 
 namespace arcana { namespace mqtt {
 struct MqttServiceTestAccess {
@@ -33,6 +48,15 @@ struct MqttServiceTestAccess {
     }
     static bool publishBin(MqttServiceImpl& m, const char* t, const uint8_t* d, uint16_t len) {
         return m.mqttPublishBin(t, d, len);
+    }
+#ifndef ARCANA_CONTROL_OLD
+    static bool publishHex(MqttServiceImpl& m, const char* t, const uint8_t* d, uint16_t len) {
+        return m.mqttPublishHex(t, d, len);
+    }
+#endif
+    static void setLight(MqttServiceImpl& m, uint16_t als, uint16_t ps) {
+        m.mLatestLight.ambientLight = als;
+        m.mLatestLight.proximity = ps;
     }
     static bool disconnectRaw(MqttServiceImpl& m) { return m.mqttDisconnectRaw(); }
     static bool publishSensor(MqttServiceImpl& m, SensorDataModel* s) {
@@ -69,6 +93,7 @@ using arcana::atsstorage::AtsStorageServiceImpl;
 
 namespace arcana { namespace atsstorage {
 struct AtsStorageTestAccess {
+    static bool& running(AtsStorageServiceImpl& s) { return s.mRunning; }
     static bool& dbReady(AtsStorageServiceImpl& s) { return s.mDbReady; }
     static bool& deviceDbReady(AtsStorageServiceImpl& s) { return s.mDeviceDbReady; }
     static ats::ArcanaTsDb& db(AtsStorageServiceImpl& s) { return s.mDb; }
@@ -94,6 +119,10 @@ struct RegistrationServiceTestAccess {
         std::strncpy(r.mCreds.mqttUser, user, sizeof(r.mCreds.mqttUser));
         std::strncpy(r.mCreds.mqttPass, pass, sizeof(r.mCreds.mqttPass));
         r.mCreds.valid = true;
+    }
+    static void setCommKey(RegistrationServiceImpl& r, const uint8_t key[32]) {
+        std::memcpy(r.mCreds.commKey, key, 32);
+        r.mCreds.hasCommKey = true;
     }
     static void clear(RegistrationServiceImpl& r) {
         r.mCreds.valid = false;
@@ -522,24 +551,10 @@ TEST(MqttIncoming, NonPublishReturnsEarly) {
     SUCCEED();
 }
 
-TEST(MqttIncoming, PublishEjectMessageTriggersEject) {
-    resetEnvironment();
-    auto& esp = Esp8266::getInstance();
-    /* PUBLISH QoS 0 to "t" with payload "eject":
-     * 0x30 [remLen] [topicLenH=0] [topicLenL=1] 't' 'e' 'j' 'e' 'c' 't'
-     * remLen = 2 (topic len) + 1 (topic) + 5 (payload) = 8
-     */
-    uint8_t bin[18] = {'+','I','P','D',',','1','0',':',
-                       0x30, 0x08, 0x00, 0x01, 't', 'e', 'j', 'e', 'c', 't'};
-    esp.pushMqttMsg(reinterpret_cast<const char*>(bin), 18);
-    MqttServiceTestAccess::processIncoming(mqtt());
-    SUCCEED();
-}
-
 TEST(MqttIncoming, PublishGenericPayloadForwardsToCommandBridge) {
     resetEnvironment();
     auto& esp = Esp8266::getInstance();
-    /* PUBLISH QoS 0 to "t" with binary payload "ABCD" (not "eject") */
+    /* PUBLISH QoS 0 to "t" with binary payload "ABCD" */
     uint8_t bin[17] = {'+','I','P','D',',','9',':',
                        0x30, 0x07, 0x00, 0x01, 't', 'A', 'B', 'C', 'D', 0};
     esp.pushMqttMsg(reinterpret_cast<const char*>(bin), 16);
@@ -584,16 +599,192 @@ TEST(MqttSendFn, HexEncodesAndPublishes) {
     EXPECT_GE(esp.sentCmds().size(), 1u);
 }
 
-TEST(MqttSendFn, ClampsLongPayload) {
+// ── Command session over the real MQTT path ───────────────────────────────
+
+namespace {
+using testclient::Bytes;
+using testclient::SessionClient;
+
+struct BridgeIdle {};
+std::vector<arcana::CmdFrameItem> g_queue;
+
+BaseType_t queueSend(QueueHandle_t, const void* item, TickType_t) {
+    g_queue.push_back(*static_cast<const arcana::CmdFrameItem*>(item));
+    return pdTRUE;
+}
+BaseType_t queueReceive(QueueHandle_t, void* buf, TickType_t) {
+    if (g_queue.empty()) throw BridgeIdle{};
+    std::memcpy(buf, &g_queue.front(), sizeof(arcana::CmdFrameItem));
+    g_queue.erase(g_queue.begin());
+    return pdTRUE;
+}
+
+/** "+IPD,<len>:" as the ESP8266 hands it over. */
+void receive(const Bytes& packet) {
+    const std::string head = "+IPD," + std::to_string(packet.size()) + ":";
+    std::string msg = head + std::string(packet.begin(), packet.end());
+    ASSERT_LT(msg.size(), size_t{Esp8266::MQTT_BUF_SIZE});
+    Esp8266::getInstance().pushMqttMsg(msg.data(), static_cast<uint16_t>(msg.size()));
+}
+
+struct Published { std::string topic; Bytes payload; bool acked = false; };
+
+Published parsePublish(const Bytes& pkt) {
+    Published out;
+    const char* topic = nullptr;
+    const uint8_t* payload = nullptr;
+    uint16_t topicLen = 0, payloadLen = 0, id = 0;
+    EXPECT_TRUE(arcana::MqttPacket::parsePublish(pkt.data(), static_cast<uint16_t>(pkt.size()),
+                                                  topic, topicLen, payload, payloadLen, id));
+    out.topic.assign(topic, topicLen);
+    out.payload.assign(payload, payload + payloadLen);
+    return out;
+}
+
+/**
+ * Broker PUBLISH → processIncomingMqtt → command queue → bridge task →
+ * mqttSendFn → ESP8266. Returns the frame the broker would get, hex decoded.
+ */
+Bytes exchange(const Bytes& request) {
+    auto& esp = Esp8266::getInstance();
+    auto& bridge = arcana::CommandBridge::getInstance();
+    MqttServiceTestAccess::mqttConnected(mqtt()) = true;
+    bridge.setMqttSend(MqttServiceTestAccess::sendFn, &mqtt());
+    g_queue.clear();
+    g_xQueueSendOverride = queueSend;
+    g_xQueueReceiveOverride = queueReceive;
+
+    uint8_t pkt[200];
+    const uint16_t n = arcana::MqttPacket::buildPublish(
+        pkt, sizeof(pkt), "/arcana/cmd", request.data(), static_cast<uint16_t>(request.size()));
+    receive(Bytes(pkt, pkt + n));
+    MqttServiceTestAccess::processIncoming(mqtt());
+    EXPECT_EQ(g_queue.size(), 1u);
+
+    const size_t before = esp.sentData().size();
+    esp.pushResponse(">"); esp.pushResponse(""); esp.pushResponse("SEND OK");
+    MqttServiceTestAccess::nextPacketId(mqtt()) = 0x0102;
+    receive({0x40, 0x02, 0x01, 0x02});  // PUBACK
+    EXPECT_THROW(arcana::CommandBridgeTestAccess::bridgeTask(bridge), BridgeIdle);
+    g_xQueueSendOverride = nullptr;
+    g_xQueueReceiveOverride = nullptr;
+
+    if (esp.sentData().size() != before + 1) return {};
+    const Published p = parsePublish(esp.sentData().back());
+    EXPECT_EQ(p.topic, "/arcana/rsp");
+    EXPECT_EQ(esp.sentCmds().back(),
+              "AT+CIPSEND=" + std::to_string(esp.sentData().back().size()));
+    return testclient::fromHex(std::string(p.payload.begin(), p.payload.end()));
+}
+} // namespace
+
+TEST(MqttCommandSession, KeyExchangeResponseArrivesComplete) {
+    resetEnvironment();
+    auto& bridge = arcana::CommandBridge::getInstance();
+    SessionClient client(arcana::CommandBridgeTestAccess::deviceKey(bridge));
+
+    const Bytes rsp = exchange(client.keyExchangeRequest());
+    EXPECT_EQ(rsp.size(), 109u);  // 9 frame + 4 header + 64 public key + 32 tag
+    ASSERT_TRUE(client.acceptKeyExchange(rsp));
+
+    // The longest response (20 characters of build time) uses that session.
+    Bytes plain;
+    uint8_t nonce[12];
+    ASSERT_TRUE(client.open(exchange(client.seal({0x00, 0x03, 0x00})), plain, nonce));
+    ASSERT_EQ(plain.size(), 24u);
+    EXPECT_EQ(plain[2], 0u);
+    EXPECT_EQ(plain[3], 20u);
+}
+
+TEST(MqttCommandSession, PlaintextCommandGetsAuthRequired) {
+    resetEnvironment();
+    Bytes p;
+    uint8_t sid = 0xFF;
+    ASSERT_TRUE(testclient::deframe(
+        exchange(testclient::frame({0x02, 0x02, 0x00}, 0x00)), p, sid));
+    EXPECT_EQ(p, (Bytes{0x02, 0x02, 0x05, 0x00}));
+}
+
+TEST(MqttCommandSession, PlainEjectTextStopsNothing) {
+    // The bare text "eject" used to stop recording for anyone who may publish.
+    resetEnvironment();
+    auto& storage = static_cast<AtsStorageServiceImpl&>(AtsStorageServiceImpl::getInstance());
+    AtsStorageTestAccess::running(storage) = true;
+    uint8_t pkt[40];
+    const uint16_t n = arcana::MqttPacket::buildPublish(
+        pkt, sizeof(pkt), "/arcana/cmd", reinterpret_cast<const uint8_t*>("eject"), 5);
+    receive(Bytes(pkt, pkt + n));
+    MqttServiceTestAccess::processIncoming(mqtt());
+    EXPECT_TRUE(AtsStorageTestAccess::running(storage));
+    AtsStorageTestAccess::running(storage) = false;
+}
+
+#ifndef ARCANA_CONTROL_OLD
+TEST(MqttCommandSession, LongestFrameFitsWithTheLongestTopic) {
+    resetEnvironment();
+    auto& esp = Esp8266::getInstance();
+    const std::string topic(47, 't');
+    const Bytes frame(arcana::CommandBridge::MAX_TX_FRAME, 0xA5);
+    esp.pushResponse(">"); esp.pushResponse(""); esp.pushResponse("SEND OK");
+    MqttServiceTestAccess::nextPacketId(mqtt()) = 7;
+    receive({0x40, 0x02, 0x00, 0x07});
+    EXPECT_TRUE(MqttServiceTestAccess::publishHex(mqtt(), topic.c_str(), frame.data(),
+                                                  static_cast<uint16_t>(frame.size())));
+    ASSERT_EQ(esp.sentData().size(), 1u);
+    const Published p = parsePublish(esp.sentData()[0]);
+    EXPECT_EQ(p.topic, topic);
+    EXPECT_EQ(p.payload.size(), frame.size() * 2);
+}
+
+TEST(MqttCommandSession, FrameThatDoesNotFitIsRefusedNotCut) {
     resetEnvironment();
     MqttServiceTestAccess::mqttConnected(mqtt()) = true;
     auto& esp = Esp8266::getInstance();
+    const Bytes big(arcana::CommandBridge::MAX_TX_FRAME + 1, 0);
+    EXPECT_FALSE(MqttServiceTestAccess::sendFn(big.data(), static_cast<uint16_t>(big.size()), &mqtt()));
+    const std::string longTopic(80, 't');
+    EXPECT_FALSE(MqttServiceTestAccess::publishHex(mqtt(), longTopic.c_str(), big.data(),
+                                                   arcana::CommandBridge::MAX_TX_FRAME));
+    const Bytes raw(190, 0);
+    EXPECT_FALSE(MqttServiceTestAccess::publishBin(mqtt(), "topic", raw.data(), 190));
+    EXPECT_TRUE(esp.sentData().empty());
+}
+#endif
+
+// ── Sensor stream ──────────────────────────────────────────────────────────
+
+TEST(MqttSensorStream, PublishesReadingsEncryptedWithTheCommKey) {
+    resetEnvironment();
+    auto& reg = arcana::reg::RegistrationServiceImpl::getInstance();
+    uint8_t key[32];
+    for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(0x30 + i);
+    RegistrationServiceTestAccess::setCommKey(reg, key);
+
+    SensorDataModel m;
+    m.temperature = -12.5f;
+    m.accelX = 100; m.accelY = -200; m.accelZ = 1000;
+    MqttServiceTestAccess::setLight(mqtt(), 4321, 77);
+    auto& esp = Esp8266::getInstance();
     esp.pushResponse(">"); esp.pushResponse(""); esp.pushResponse("SEND OK");
-    /* > 64 bytes → clamped to 64 in mqttSendFn */
-    uint8_t big[100];
-    for (int i = 0; i < 100; ++i) big[i] = (uint8_t)i;
-    MqttServiceTestAccess::sendFn(big, 100, &mqtt());
-    SUCCEED();
+    MqttServiceTestAccess::publishSensor(mqtt(), &m);
+    ASSERT_EQ(esp.sentData().size(), 1u);
+    const Published p = parsePublish(esp.sentData()[0]);
+    EXPECT_EQ(p.topic, "/arcana/sensor");
+
+    Bytes payload;
+    uint8_t sid = 0;
+    ASSERT_TRUE(testclient::deframe(p.payload, payload, sid));
+    EXPECT_EQ(sid, 0x20);
+    ASSERT_GT(payload.size(), 12u);
+    Bytes plain(payload.begin() + 12, payload.end());
+    int32_t f[7] = {};
+    EXPECT_FALSE(testclient::decodeSensor(plain, f)) << "readings are on the air in clear";
+    arcana::crypto::ChaCha20::crypt(key, payload.data(), 0, plain.data(),
+                                    static_cast<uint16_t>(plain.size()));
+    ASSERT_TRUE(testclient::decodeSensor(plain, f));
+    EXPECT_EQ(f[1], -125); EXPECT_EQ(f[2], 100); EXPECT_EQ(f[3], -200);
+    EXPECT_EQ(f[4], 1000); EXPECT_EQ(f[5], 4321); EXPECT_EQ(f[6], 77);
+    EXPECT_FALSE(testclient::contains(esp.sentData()[0], plain));
 }
 
 // ── Observer callbacks via init() ──────────────────────────────────────────
