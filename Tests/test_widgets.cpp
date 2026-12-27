@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "IDisplay.hpp"
@@ -43,16 +44,21 @@ public:
     uint16_t mHeight = 320;
     uint32_t fillRectCalls   = 0;
     uint32_t drawStringCalls = 0;
+    struct Rect { uint16_t x, y, w, h; Color c; };
+    std::vector<Rect> rects;
+    std::vector<std::string> strings;
 
     uint16_t width() const override  { return mWidth; }
     uint16_t height() const override { return mHeight; }
     void fillScreen(Color) override {}
-    void fillRect(uint16_t, uint16_t, uint16_t, uint16_t, Color) override {
+    void fillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, Color c) override {
         ++fillRectCalls;
+        rects.push_back({x, y, w, h, c});
     }
     void drawChar(uint16_t, uint16_t, char, Color, Color, uint8_t) override {}
-    void drawString(uint16_t, uint16_t, const char*, Color, Color, uint8_t) override {
+    void drawString(uint16_t, uint16_t, const char* s, Color, Color, uint8_t) override {
         ++drawStringCalls;
+        strings.push_back(s);
     }
     void drawXBitmap(uint16_t, uint16_t, uint16_t, uint16_t,
                      const uint8_t*, Color, Color) override {}
@@ -597,8 +603,17 @@ TEST(ToastTest, ShowAndAutoDismiss) {
     Toast toast;
     toast.show(disp, "Hello", 1000, 0);
     EXPECT_TRUE(toast.active);
-    EXPECT_FALSE(toast.update(disp, 500));   /* not yet expired */
+    EXPECT_EQ(disp.strings, std::vector<std::string>{"Hello"});
+    ASSERT_EQ(disp.rects.size(), 1u);
+    EXPECT_EQ(disp.rects[0].c, colors::DARKGRAY);
+    EXPECT_FALSE(toast.update(disp, 999));   /* not yet expired */
+    EXPECT_EQ(disp.rects.size(), 1u);
     EXPECT_TRUE(toast.update(disp, 1000));   /* exactly expired */
     EXPECT_FALSE(toast.active);
+    ASSERT_EQ(disp.rects.size(), 2u);        /* black over the same box */
+    EXPECT_EQ(disp.rects[1].c, colors::BLACK);
+    EXPECT_EQ(disp.rects[1].x, disp.rects[0].x); EXPECT_EQ(disp.rects[1].y, disp.rects[0].y);
+    EXPECT_EQ(disp.rects[1].w, disp.rects[0].w); EXPECT_EQ(disp.rects[1].h, disp.rects[0].h);
     EXPECT_FALSE(toast.update(disp, 2000));  /* already inactive */
+    EXPECT_EQ(disp.rects.size(), 2u);
 }
