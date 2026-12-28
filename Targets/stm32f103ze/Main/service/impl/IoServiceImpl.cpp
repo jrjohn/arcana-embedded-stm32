@@ -1,6 +1,5 @@
 #include "IoServiceImpl.hpp"
 #include "Esp8266.hpp"
-#include "DisplayStatus.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
 
@@ -81,9 +80,7 @@ void IoServiceImpl::taskLoop() {
                     mUploadRequested = true;
                     Esp8266::getInstance().requestAccessAsync(Esp8266::User::Upload);
                     LOG_I(ats::ErrorSource::System, evt::IO_KEY2_UPLOAD);
-                    display::toast("Uploading...", 10000,
-                                   (uint32_t)xTaskGetTickCount(),
-                                   display::colors::WHITE, 0x07E0);
+                    showToast(output.Toasts, ToastKind::Done, "Uploading...", 10000);
                 }
             }
         }
@@ -94,17 +91,11 @@ void IoServiceImpl::taskLoop() {
         if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET) {
             mKey1Hold++;
             if (mKey1Hold == 3) {
-                display::toast("Hold 2s...", 3000,
-                               (uint32_t)xTaskGetTickCount(),
-                               display::colors::WHITE, 0xFD20);
+                showToast(output.Toasts, ToastKind::Working, "Hold 2s...", 3000);
             } else if (mKey1Hold == 10) {  // 1s
-                display::toast("Format 1s..", 2000,
-                               (uint32_t)xTaskGetTickCount(),
-                               display::colors::WHITE, 0xFD20);
+                showToast(output.Toasts, ToastKind::Working, "Format 1s..", 2000);
             } else if (mKey1Hold == 15) {  // 1.5s
-                display::toast("Format!", 2000,
-                               (uint32_t)xTaskGetTickCount(),
-                               display::colors::WHITE, 0xF800);
+                showToast(output.Toasts, ToastKind::Failed, "Format!", 2000);
             }
             if (mKey1Hold >= 20) {  // 2s held → trigger format
                 mFormatRequested = true;

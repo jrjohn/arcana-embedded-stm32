@@ -38,6 +38,7 @@ TEST(GetCounterCommandTest, ExecuteReturnsCounterValueAndSuccess) {
     counterService.reset();  // ensure known state
 
     GetCounterCommand cmd;
+    cmd.setReader([] { return counterService.getCount(); });
     CommandRequest req{};
     CommandResponseModel rsp{};
     cmd.execute(req, rsp);
@@ -58,10 +59,20 @@ TEST(GetCounterCommandTest, ReflectsUpdatedCounterValue) {
     obs.notify(&m);  // count = 2
 
     GetCounterCommand cmd;
+    cmd.setReader([] { return counterService.getCount(); });
     CommandRequest req{};
     CommandResponseModel rsp{};
     cmd.execute(req, rsp);
 
     uint32_t val = rsp.data[0] | (rsp.data[1] << 8) | (rsp.data[2] << 16) | (rsp.data[3] << 24);
     EXPECT_EQ(val, 2u);
+}
+
+TEST(GetCounterCommandTest, WithoutASourceItReportsAnError) {
+    GetCounterCommand cmd;
+    CommandRequest req{};
+    CommandResponseModel rsp{};
+    cmd.execute(req, rsp);
+
+    EXPECT_EQ(rsp.status, CommandStatus::Error);
 }

@@ -58,6 +58,7 @@
 									<listOptionValue builtIn="false" value="../Main/driver"/>
 									<listOptionValue builtIn="false" value="../Main/transport/ble"/>
 									<listOptionValue builtIn="false" value="../Main/transport/wifi"/>
+									<listOptionValue builtIn="false" value="../Main/transport/syslog"/>
 									<listOptionValue builtIn="false" value="../Main/core"/>
 									<listOptionValue builtIn="false" value="../Main/core/model"/>
 									<listOptionValue builtIn="false" value="../Main/view"/>
@@ -75,6 +76,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/nanopb"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/mbedtls"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FatFs/src"/>
@@ -106,6 +108,7 @@
 									<listOptionValue builtIn="false" value="../Main/driver"/>
 									<listOptionValue builtIn="false" value="../Main/transport/ble"/>
 									<listOptionValue builtIn="false" value="../Main/transport/wifi"/>
+									<listOptionValue builtIn="false" value="../Main/transport/syslog"/>
 									<listOptionValue builtIn="false" value="../Main/core"/>
 									<listOptionValue builtIn="false" value="../Main/core/model"/>
 									<listOptionValue builtIn="false" value="../Main/view"/>
@@ -123,6 +126,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/nanopb"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/mbedtls"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FatFs/src"/>
@@ -226,6 +230,7 @@
 									<listOptionValue builtIn="false" value="../Main/driver"/>
 									<listOptionValue builtIn="false" value="../Main/transport/ble"/>
 									<listOptionValue builtIn="false" value="../Main/transport/wifi"/>
+									<listOptionValue builtIn="false" value="../Main/transport/syslog"/>
 									<listOptionValue builtIn="false" value="../Main/core"/>
 									<listOptionValue builtIn="false" value="../Main/core/model"/>
 									<listOptionValue builtIn="false" value="../Main/view"/>
@@ -243,6 +248,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/nanopb"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/mbedtls"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FatFs/src"/>
@@ -272,6 +278,7 @@
 									<listOptionValue builtIn="false" value="../Main/driver"/>
 									<listOptionValue builtIn="false" value="../Main/transport/ble"/>
 									<listOptionValue builtIn="false" value="../Main/transport/wifi"/>
+									<listOptionValue builtIn="false" value="../Main/transport/syslog"/>
 									<listOptionValue builtIn="false" value="../Main/core"/>
 									<listOptionValue builtIn="false" value="../Main/core/model"/>
 									<listOptionValue builtIn="false" value="../Main/view"/>
@@ -289,6 +296,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/nanopb"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/mbedtls"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FatFs/src"/>

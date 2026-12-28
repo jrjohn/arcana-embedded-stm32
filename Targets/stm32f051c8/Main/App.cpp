@@ -36,6 +36,10 @@ static void onObservableError(ObservableError error, const char* observableName,
     }
 }
 
+static uint32_t readCounter() {
+    return counterService.getCount();
+}
+
 extern "C" void App_Init(void) {
     // 1. Set error callback before starting dispatcher
     ObservableDispatcher::setErrorCallback(onObservableError, nullptr);
@@ -49,7 +53,7 @@ extern "C" void App_Init(void) {
     timeDisplayService.init(&timerService.observable);
 
     // 4. Initialize command service
-    commandService.init();
+    commandService.init(readCounter);
 
     // 5. Start timer
     timerService.start();

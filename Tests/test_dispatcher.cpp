@@ -92,15 +92,17 @@ TEST(CommandDispatcherTest, DispatchSyncNotFoundReturnsFalse) {
 
 // ── CommandService ────────────────────────────────────────────────────────────
 
+static uint32_t readCounter() { return counterService.getCount(); }
+
 TEST(CommandServiceTest, InitRegistersBuiltinCommands) {
     CommandService svc;
-    svc.init();
+    svc.init(readCounter);
     EXPECT_GE(svc.getCommandCount(), 2u);  // Ping + GetCounter
 }
 
 TEST(CommandServiceTest, ExecuteSyncPingSucceeds) {
     CommandService svc;
-    svc.init();
+    svc.init(readCounter);
 
     // Need counterService global to be initialized for GetCounterCommand
     counterService.init(nullptr);
@@ -112,7 +114,7 @@ TEST(CommandServiceTest, ExecuteSyncPingSucceeds) {
 
 TEST(CommandServiceTest, ExecuteAsyncDispatchesViaObservable) {
     CommandService svc;
-    svc.init();
+    svc.init(readCounter);
     counterService.init(nullptr);
 
     bool received = false;
@@ -129,14 +131,14 @@ TEST(CommandServiceTest, ExecuteAsyncDispatchesViaObservable) {
 
 TEST(CommandServiceTest, GetRegistryReturnsRef) {
     CommandService svc;
-    svc.init();
+    svc.init(readCounter);
     CommandRegistry& reg = svc.getRegistry();
     EXPECT_GE(reg.getCommandCount(), 2u);
 }
 
 TEST(CommandServiceTest, ExecuteSyncUnknownCommandReturnsFalse) {
     CommandService svc;
-    svc.init();
+    svc.init(readCounter);
     CommandRequest req{}; req.key = {Cluster::Sensor, 0xFF};
     EXPECT_FALSE(svc.executeSync(req));
 }

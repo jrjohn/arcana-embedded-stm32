@@ -2,6 +2,7 @@
 
 #include "Observable.hpp"
 #include "F103Models.hpp"
+#include "ToastModel.hpp"
 #include "ServiceTypes.hpp"
 
 namespace arcana {
@@ -11,6 +12,7 @@ class SdBenchmarkService {
 public:
     struct Output {
         Observable<SdBenchmarkModel>* StatsEvents;
+        Observable<ToastModel>*       Toasts;  // set by AppContainer
     };
 
     Output output;
@@ -26,6 +28,7 @@ public:
 protected:
     SdBenchmarkService() : output() {
         output.StatsEvents = 0;
+        output.Toasts = 0;
     }
 };
 

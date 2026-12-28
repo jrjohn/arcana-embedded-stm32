@@ -2,6 +2,7 @@
 
 #include "Observable.hpp"
 #include "F103Models.hpp"
+#include "ToastModel.hpp"
 #include "SystemClock.hpp"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -85,13 +86,14 @@ struct LcdInput {
 };
 
 // ---------------------------------------------------------------------------
-// Effect: one-time events (future use: error dialogs, alerts)
+// Effect: happens once. The view takes it and it is gone.
 // ---------------------------------------------------------------------------
 
-enum class LcdEffect : uint8_t {
-    None = 0,
-    ShowError,
-    FlashScreen,
+/** A toast over the normal screen. */
+struct LcdEffect {
+    char message[sizeof(ToastModel::text)];
+    uint32_t durationMs;  // 0 = close the toast that is shown
+    ToastKind kind;
 };
 
 // ---------------------------------------------------------------------------
@@ -108,16 +110,18 @@ public:
         Observable<SdBenchmarkModel>*   SdBenchmark;
         Observable<TimerModel>*         BaseTimer;
         Observable<MqttConnectionModel>* MqttConn;
+        Observable<ToastModel>*         Toasts;
     };
     Input input;
 
-    MainViewModel() : input(), mOutput(), mNotifyTask(0) {
+    MainViewModel() : input(), mOutput(), mEffect(), mEffectPending(false), mNotifyTask(0) {
         input.SensorData = 0;
         input.LightData = 0;
         input.StorageStats = 0;
         input.SdBenchmark = 0;
         input.BaseTimer = 0;
         input.MqttConn = 0;
+        input.Toasts = 0;
     }
 
     /** Subscribe to all wired Observables. renderTask receives xTaskNotifyGive on change. */
@@ -129,6 +133,7 @@ public:
         if (input.SdBenchmark)  input.SdBenchmark->subscribe(onSdBenchmark, this);
         if (input.BaseTimer)    input.BaseTimer->subscribe(onBaseTimer, this);
         if (input.MqttConn)     input.MqttConn->subscribe(onMqttConn, this);
+        if (input.Toasts)       input.Toasts->subscribe(onToast, this);
     }
 
     void onEvent(const LcdInput& input) {
@@ -180,6 +185,16 @@ public:
     const LcdOutput& output() const { return mOutput; }
     void clearDirty() { mOutput.dirty = 0; }
 
+    /** Take the pending effect (render task). False if there is none. */
+    bool takeEffect(LcdEffect& effect) {
+        taskENTER_CRITICAL();
+        const bool pending = mEffectPending;
+        if (pending) effect = mEffect;
+        mEffectPending = false;
+        taskEXIT_CRITICAL();
+        return pending;
+    }
+
     // For ECG: get cursor and clear only ECG dirty
     uint8_t ecgCursor() const { return mOutput.ecgCursor; }
 
@@ -225,7 +240,21 @@ private:
         self->onEvent(in); self->notifyView();
     }
 
+    /** Runs in the task of the service. A newer toast replaces one not shown yet. */
+    static void onToast(ToastModel* model, void* ctx) {
+        MainViewModel* self = static_cast<MainViewModel*>(ctx);
+        taskENTER_CRITICAL();
+        memcpy(self->mEffect.message, model->text, sizeof(self->mEffect.message));
+        self->mEffect.durationMs = model->durationMs;
+        self->mEffect.kind = model->kind;
+        self->mEffectPending = true;
+        taskEXIT_CRITICAL();
+        self->notifyView();
+    }
+
     LcdOutput mOutput;
+    LcdEffect mEffect;
+    bool mEffectPending;
     TaskHandle_t mNotifyTask;
 };
 

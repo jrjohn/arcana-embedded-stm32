@@ -57,6 +57,9 @@ AppContainer& AppContainer::getInstance() {
 static lcd::MainViewModel sViewModel;
 static lcd::MainView     sMainView;
 
+// One channel for the toasts of all services: only the newest one is shown.
+static Observable<ToastModel> sToasts("Toasts");
+
 // ECG callback: Service → AppContainer → View (no direct Service→View coupling)
 static void ecgCallback(uint8_t sample) { sMainView.pushEcgSample(sample); }
 
@@ -106,6 +109,12 @@ void AppContainer::wireServices() {
     HttpUploadServiceImpl::input.Registration = regSvc;
     HttpUploadServiceImpl::input.Io           = ioSvc;
 
+    // Wire toasts: services -> MainViewModel -> LcdEffect -> MainView
+    mSdBench->output.Toasts               = &sToasts;
+    mSdStorage->output.Toasts             = &sToasts;
+    ioSvc->output.Toasts                  = &sToasts;
+    HttpUploadServiceImpl::output.Toasts  = &sToasts;
+
     // Wire MQTT <- WiFi + Sensor + Light
     mMqtt->input.Wifi       = mWifi;
     mMqtt->input.Registration       = regSvc;
@@ -135,6 +144,7 @@ void AppContainer::wireViews() {
     sViewModel.input.SdBenchmark  = mSdBench->output.StatsEvents;
     sViewModel.input.BaseTimer    = mTimer->output.BaseTimer;
     sViewModel.input.MqttConn     = mMqtt->output.ConnectionStatus;
+    sViewModel.input.Toasts       = &sToasts;
 
     // View ← ViewModel + LCD hardware
     sMainView.input.viewModel = &sViewModel;

@@ -293,16 +293,18 @@ TEST(DisplayStatusTest, ToastUpdateIdleReturnsFalse) {
     resetGlobalDisplay(nullptr);
 }
 
-TEST(DisplayStatusTest, BackwardCompatToastWrappers) {
+TEST(DisplayStatusTest, ToastLastsItsTimeWhenTheTickWraps) {
     resetToast();
-    /* These wrap requestToast / dismissToast */
-    dsp::toast("legacy", 1000, /*tick*/0);
-    EXPECT_TRUE(dsp::toastRequest().pending);
-    EXPECT_STREQ(dsp::toastRequest().text, "legacy");
-    EXPECT_EQ(dsp::toastRequest().durationMs, 1000u);
-    dsp::clearToast();
-    EXPECT_TRUE(dsp::toastRequest().dismiss);
+    StubDisplay d; resetGlobalDisplay(&d);
+    dsp::requestToast("wrap", 100);
+    dsp::toastUpdate(0xFFFFFFF0u);
+
+    EXPECT_FALSE(dsp::toastUpdate(0xFFFFFFF1u)) << "gone at once";
+    EXPECT_FALSE(dsp::toastUpdate(83));
+    EXPECT_TRUE(dsp::toastUpdate(84));
+
     resetToast();
+    resetGlobalDisplay(nullptr);
 }
 
 TEST(DisplayStatusTest, ToastRedrawNoOpWhenDisplayNull) {
