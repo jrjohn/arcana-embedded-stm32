@@ -11,6 +11,8 @@
  */
 #include <gtest/gtest.h>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "stm32f1xx_hal.h"
 
@@ -31,6 +33,10 @@ namespace {
 
 class StubDisplay : public IDisplay {
 public:
+    /* What was painted, so that a test can check it and not only count calls */
+    struct Rect { uint16_t x, y, w, h; Color c; };
+    std::vector<Rect> rects;
+    std::vector<std::string> strings;
     uint32_t fillRectCalls = 0;
     uint32_t fillScreenCalls = 0;
     uint32_t drawStringCalls = 0;
@@ -41,15 +47,17 @@ public:
     uint16_t width() const override  { return 240; }
     uint16_t height() const override { return 320; }
     void fillScreen(Color) override { ++fillScreenCalls; }
-    void fillRect(uint16_t, uint16_t, uint16_t, uint16_t, Color) override {
+    void fillRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, Color c) override {
         ++fillRectCalls;
+        rects.push_back({x, y, w, h, c});
     }
     void drawHLine(uint16_t, uint16_t, uint16_t, Color) override {
         ++drawHLineCalls;
     }
     void drawChar(uint16_t, uint16_t, char, Color, Color, uint8_t) override {}
-    void drawString(uint16_t, uint16_t, const char*, Color, Color, uint8_t) override {
+    void drawString(uint16_t, uint16_t, const char* s, Color, Color, uint8_t) override {
         ++drawStringCalls;
+        strings.push_back(s);
     }
     void drawXBitmap(uint16_t, uint16_t, uint16_t w, uint16_t h,
                      const uint8_t*, Color, Color) override {
@@ -60,6 +68,30 @@ public:
 };
 
 void resetGlobalDisplay(IDisplay* d) { dsp::g_display = d; }
+
+/** The box of the toast now on screen, as it was painted. */
+StubDisplay::Rect expectToastPainted(const StubDisplay& d, const char* text) {
+    if (d.rects.empty() || d.strings.empty()) {
+        ADD_FAILURE() << "no toast was painted";
+        return {};
+    }
+    const StubDisplay::Rect box = d.rects.front();
+    EXPECT_EQ(d.strings.back(), text);
+    EXPECT_EQ(box.c, dsp::colors::DARKGRAY);
+    EXPECT_EQ(box.x + box.w / 2, d.width() / 2);          // centred
+    EXPECT_EQ(box.y + box.h / 2, d.height() / 2);
+    EXPECT_GT(box.w, std::strlen(text) * 12);             // the text fits (6 px, scale 2)
+    return box;
+}
+
+/** The last paint is black over exactly the box, so nothing of the toast is left. */
+void expectErased(const StubDisplay& d, const StubDisplay::Rect& box) {
+    ASSERT_FALSE(d.rects.empty());
+    const StubDisplay::Rect& r = d.rects.back();
+    EXPECT_EQ(r.c, dsp::colors::BLACK);
+    EXPECT_EQ(r.x, box.x); EXPECT_EQ(r.y, box.y);
+    EXPECT_EQ(r.w, box.w); EXPECT_EQ(r.h, box.h);
+}
 
 void resetToast() {
     /* Drain any leftover state from previous tests by dismissing + processing */
@@ -202,14 +234,13 @@ TEST(DisplayStatusTest, ToastUpdatePendingRendersBox) {
     bool needsRedraw = dsp::toastUpdate(/*currentTick=*/100);
     EXPECT_FALSE(needsRedraw);
     EXPECT_TRUE(dsp::toastState().active);
-    EXPECT_GT(d.fillRectCalls, 0u);
-    EXPECT_GT(d.drawHLineCalls, 0u);
-    EXPECT_GT(d.drawStringCalls, 0u);
+    EXPECT_EQ(d.drawHLineCalls, 2u);                      // upper and lower border
+    expectToastPainted(d, "test toast");
 
-    /* Subsequent update with active toast → redraws */
-    uint32_t before = d.fillRectCalls;
-    dsp::toastUpdate(200);
-    EXPECT_GT(d.fillRectCalls, before);
+    /* Subsequent update with active toast → the same box and text again */
+    d.rects.clear(); d.strings.clear();
+    EXPECT_FALSE(dsp::toastUpdate(200));
+    expectToastPainted(d, "test toast");
 
     resetToast();
     resetGlobalDisplay(nullptr);
@@ -220,11 +251,16 @@ TEST(DisplayStatusTest, ToastExpiryClearsBoxAndReturnsRedraw) {
     StubDisplay d; resetGlobalDisplay(&d);
     dsp::requestToast("expire me", 100);
     dsp::toastUpdate(0);   // arms toast, dismissTick = 100
+    const auto box = expectToastPainted(d, "expire me");
+
+    EXPECT_FALSE(dsp::toastUpdate(99)) << "gone before its time";
+    EXPECT_TRUE(dsp::toastState().active);
 
     /* currentTick >= dismissTick → expire */
-    bool needsRedraw = dsp::toastUpdate(200);
-    EXPECT_TRUE(needsRedraw);
+    EXPECT_TRUE(dsp::toastUpdate(100));
     EXPECT_FALSE(dsp::toastState().active);
+    expectErased(d, box);
+    EXPECT_FALSE(dsp::toastUpdate(101)) << "one redraw is enough";
 
     resetToast();
     resetGlobalDisplay(nullptr);
@@ -235,11 +271,13 @@ TEST(DisplayStatusTest, DismissToastClearsActiveBox) {
     StubDisplay d; resetGlobalDisplay(&d);
     dsp::requestToast("dismiss me", 5000);
     dsp::toastUpdate(0);   // arms toast
+    const auto box = expectToastPainted(d, "dismiss me");
 
     dsp::dismissToast();
     bool needsRedraw = dsp::toastUpdate(50);
     EXPECT_TRUE(needsRedraw);
     EXPECT_FALSE(dsp::toastState().active);
+    expectErased(d, box);
 
     resetToast();
     resetGlobalDisplay(nullptr);
@@ -250,6 +288,8 @@ TEST(DisplayStatusTest, ToastUpdateIdleReturnsFalse) {
     StubDisplay d; resetGlobalDisplay(&d);
     /* No pending, no active → returns false, no draw */
     EXPECT_FALSE(dsp::toastUpdate(0));
+    EXPECT_TRUE(d.rects.empty());
+    EXPECT_TRUE(d.strings.empty());
     resetGlobalDisplay(nullptr);
 }
 
@@ -258,17 +298,21 @@ TEST(DisplayStatusTest, BackwardCompatToastWrappers) {
     /* These wrap requestToast / dismissToast */
     dsp::toast("legacy", 1000, /*tick*/0);
     EXPECT_TRUE(dsp::toastRequest().pending);
+    EXPECT_STREQ(dsp::toastRequest().text, "legacy");
+    EXPECT_EQ(dsp::toastRequest().durationMs, 1000u);
     dsp::clearToast();
     EXPECT_TRUE(dsp::toastRequest().dismiss);
     resetToast();
 }
 
 TEST(DisplayStatusTest, ToastRedrawNoOpWhenDisplayNull) {
+    StubDisplay detached; resetGlobalDisplay(&detached);
     resetGlobalDisplay(nullptr);
     dsp::ToastState ts{};
     ts.x = 0; ts.y = 0; ts.w = 100; ts.h = 50;
     dsp::toastRedraw(ts, "x");
-    SUCCEED();
+    EXPECT_TRUE(detached.rects.empty());
+    EXPECT_TRUE(detached.strings.empty());
 }
 
 // ── BitmapButton ────────────────────────────────────────────────────────────

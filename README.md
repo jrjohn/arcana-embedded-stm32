@@ -449,7 +449,7 @@ Measured 2026-12-10 with `arm-none-eabi-size` from `Dockerfile.ci` (Release, CI 
 
 | Metric | Value |
 |--------|-------|
-| **Coverage** | 67.8% lines / 76.1% functions — lcov over all instrumented sources, `Dockerfile.test`, measured 2026-12-10 |
+| **Coverage** | 68.2% lines / 76.7% functions — lcov over all instrumented sources, `Dockerfile.test`, measured 2026-12-28 |
 
 Bugs / vulnerabilities / code smells / duplication are reported per build on the SonarQube dashboard (CI only); no fixed numbers are claimed here.
 
@@ -683,7 +683,7 @@ penalty was over-weighted). Other dimensions untouched by the rename.
 - [ ] ECG Observable on AtsStorageService.output (full pub/sub decoupling)
 - [ ] SettingsView / ChartView (multi-view navigation with ViewManager)
 - [ ] XPT2046 touch driver + GestureDetector
-- [x] Host-side unit tests (43 suites, 67.8% lcov line coverage on 2026-12-10, Jenkins CI/CD + SonarQube)
+- [x] Host-side unit tests (44 suites, 68.2% lcov line coverage on 2026-12-28, Jenkins CI/CD + SonarQube)
 - [ ] BLE baud upgrade (9600 → 115200 for ECG streaming)
 - [ ] Multi-key COMPANY_PRIV (per-customer isolation)
 - [ ] comm_key auto-expiry + periodic re-register

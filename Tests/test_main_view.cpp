@@ -8,7 +8,10 @@
  * are pure draw functions exercised here directly.
  */
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include "stm32f1xx_hal.h"
 #include "IDisplay.hpp"
@@ -33,6 +36,10 @@ public:
     uint32_t fillScreenCalls = 0;
     uint32_t drawStringCalls = 0;
     uint32_t drawHLineCalls  = 0;
+    std::vector<std::string> strings;
+    bool shows(const char* s) const {
+        return std::find(strings.begin(), strings.end(), s) != strings.end();
+    }
 
     uint16_t width() const override  { return 240; }
     uint16_t height() const override { return 320; }
@@ -44,8 +51,9 @@ public:
         ++drawHLineCalls;
     }
     void drawChar(uint16_t, uint16_t, char, Color, Color, uint8_t) override {}
-    void drawString(uint16_t, uint16_t, const char*, Color, Color, uint8_t) override {
+    void drawString(uint16_t, uint16_t, const char* s, Color, Color, uint8_t) override {
         ++drawStringCalls;
+        strings.push_back(s);
     }
     void drawXBitmap(uint16_t, uint16_t, uint16_t, uint16_t,
                      const uint8_t*, Color, Color) override {}
@@ -353,15 +361,22 @@ TEST(MainViewProcess, ProcessRenderToastExpiryRedrawsView) {
     arcana::display::requestToast("expired", /*ms*/0);
     /* First processRender: arms the toast (sets active=true, dismissTick=now) */
     MainViewTestAccess::processRender(v);
+    EXPECT_TRUE(arcana::display::toastState().active);
+    EXPECT_TRUE(d.shows("expired"));
+    EXPECT_EQ(d.fillScreenCalls, 0u);
 
-    /* Force toast to expired by also setting dismissTick=0 via dismissToast */
-    arcana::display::dismissToast();
-
-    /* Second processRender: toastUpdate returns true (expired) → triggers
-     * the onEnter + full redraw branch (lines 91-101) */
-    uint32_t before = d.fillScreenCalls;
+    /* Second processRender: its time is over, so the screen under it is
+     * painted again: the static layout and every value */
+    d.strings.clear();
     MainViewTestAccess::processRender(v);
-    EXPECT_GE(d.fillScreenCalls, before);
+    EXPECT_FALSE(arcana::display::toastState().active);
+    EXPECT_FALSE(d.shows("expired"));
+    EXPECT_EQ(d.fillScreenCalls, 1u);
+    EXPECT_TRUE(d.shows("Temperature"));
+
+    /* Once is enough */
+    MainViewTestAccess::processRender(v);
+    EXPECT_EQ(d.fillScreenCalls, 1u);
 
     arcana::display::g_display = nullptr;
 }

@@ -109,6 +109,21 @@ void resetState() {
     BleServiceTestAccess::setLight(ble(), 0, 0);
 }
 
+/** Opens a sensor frame the way the phone does: only the comm key gives the readings. */
+void readSensorFrame(const std::vector<uint8_t>& frame, int32_t f[7]) {
+    testclient::Bytes payload;
+    uint8_t sid = 0;
+    ASSERT_TRUE(testclient::deframe(frame, payload, sid));
+    EXPECT_EQ(0x20, sid);                                 // sensor stream
+    ASSERT_GT(payload.size(), 12u);                       // [nonce:12][cipher:N]
+    testclient::Bytes plain(payload.begin() + 12, payload.end());
+    EXPECT_FALSE(testclient::decodeSensor(plain, f)) << "readings are on the air in clear";
+    arcana::crypto::ChaCha20::crypt(
+        arcana::reg::RegistrationServiceImpl::getInstance().getCommKey(),
+        payload.data(), 0, plain.data(), static_cast<uint16_t>(plain.size()));
+    ASSERT_TRUE(testclient::decodeSensor(plain, f));
+}
+
 } // namespace
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────
@@ -265,24 +280,8 @@ TEST(BleServiceTest, PushSensorEncryptedProducesValidFrame) {
     EXPECT_EQ(0xAC, frame[0]);
     EXPECT_EQ(0xDA, frame[1]);
 
-    // Verify deframe yields a payload pointer + length, sid, flags
-    const uint8_t* payload = nullptr;
-    size_t  payloadLen = 0;
-    uint8_t flags = 0, sid = 0;
-    ASSERT_TRUE(FrameCodec::deframe(frame.data(), frame.size(),
-                                    payload, payloadLen, flags, sid));
-    EXPECT_EQ(0x20, sid);                                 // sensor stream
-    EXPECT_EQ(FrameCodec::kFlagFin, flags);
-    ASSERT_GE(payloadLen, 12u);                           // [nonce:12][cipher:N]
-
-    // Only the holder of the comm key gets the readings back.
-    testclient::Bytes plain(payload + 12, payload + payloadLen);
     int32_t f[7] = {};
-    EXPECT_FALSE(testclient::decodeSensor(plain, f)) << "readings are on the air in clear";
-    arcana::crypto::ChaCha20::crypt(
-        arcana::reg::RegistrationServiceImpl::getInstance().getCommKey(),
-        payload, 0, plain.data(), static_cast<uint16_t>(plain.size()));
-    ASSERT_TRUE(testclient::decodeSensor(plain, f));
+    readSensorFrame(frame, f);
     EXPECT_EQ(f[1], 210); EXPECT_EQ(f[2], 1); EXPECT_EQ(f[3], 2);
     EXPECT_EQ(f[4], 3);   EXPECT_EQ(f[5], 100); EXPECT_EQ(f[6], 50);
 }
@@ -321,6 +320,7 @@ TEST(BleServiceTest, NoRandomNoSensorStream) {
 
 TEST(BleServiceTest, TaskLoopDrainsFrameAndPushesEncrypted) {
     resetState();
+    ASSERT_EQ(ServiceStatus::OK, ble().init());           // draws the nonce salt
 
     const uint8_t fake[] = {0xDE, 0xAD, 0xBE, 0xEF};
     Hc08Ble::getInstance().pushFrame(fake, sizeof(fake));
@@ -337,12 +337,14 @@ TEST(BleServiceTest, TaskLoopDrainsFrameAndPushesEncrypted) {
     /* After one body iteration we expect:
      *   - the staged frame was drained → 0 frames left
      *   - sensorDirty was cleared
-     *   - one encrypted send went out (FrameCodec magic 0xAC 0xDA) */
+     *   - one send went out, and only the comm key opens it */
+    EXPECT_FALSE(Hc08Ble::getInstance().processRxRing()) << "the staged frame was not drained";
     EXPECT_FALSE(BleServiceTestAccess::sensorDirty(ble()));
     auto& sent = Hc08Ble::getInstance().sentBytes();
-    ASSERT_GE(sent.size(), 1u);
-    EXPECT_EQ(0xAC, sent.back()[0]);
-    EXPECT_EQ(0xDA, sent.back()[1]);
+    ASSERT_EQ(sent.size(), 1u);
+    int32_t f[7] = {};
+    readSensorFrame(sent[0], f);
+    EXPECT_EQ(f[1], 180);
 }
 
 TEST(BleServiceTest, TaskLoopWithNoDataAndCleanFlagJustPolls) {
@@ -379,6 +381,7 @@ TEST(BleServiceTest, InvokeBleTaskExecutesSetupAndExits) {
 
 TEST(BleServiceTest, TaskLoopBodyDrainsAndEncryptsViaHelpers) {
     resetState();
+    ASSERT_EQ(ServiceStatus::OK, ble().init());           // draws the nonce salt
     const uint8_t fake[] = {0xCA, 0xFE, 0xBA, 0xBE};
     Hc08Ble::getInstance().pushFrame(fake, sizeof(fake));
 
@@ -396,7 +399,8 @@ TEST(BleServiceTest, TaskLoopBodyDrainsAndEncryptsViaHelpers) {
     BleServiceTestAccess::pushSensorEncrypted(ble());
 
     auto& sent = Hc08Ble::getInstance().sentBytes();
-    ASSERT_GE(sent.size(), 1u);
-    EXPECT_EQ(0xAC, sent[0][0]);
-    EXPECT_EQ(0xDA, sent[0][1]);
+    ASSERT_EQ(sent.size(), 1u);
+    int32_t f[7] = {};
+    readSensorFrame(sent[0], f);
+    EXPECT_EQ(f[1], 220);
 }
