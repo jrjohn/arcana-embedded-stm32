@@ -93,6 +93,8 @@ set(COMMON_INCS
     ${SHARED_INC}/db/arcanats
     ${SHARED_INC}/db/arcanats/ats
     ${SHARED_INC}/view
+    ${SHARED_INC}/display
+    ${F103_SVC_ROOT}/transport/syslog
 )
 
 # ── test_crc16 ────────────────────────────────────────────────────────────────
@@ -630,7 +632,7 @@ add_executable(test_display_clock
     ${FREERTOS_STUBS}
 )
 target_include_directories(test_display_clock PRIVATE
-    ${F103_COMMON} ${MOCKS_DIR} ${SHARED_INC} ${SHARED_INC}/view)
+    ${F103_COMMON} ${MOCKS_DIR} ${SHARED_INC} ${SHARED_INC}/view ${SHARED_INC}/display)
 target_link_libraries(test_display_clock PRIVATE GTest::gtest_main)
 
 # ── test_fatfs_file_port (FatFsFilePort retry + zero-fill recovery) ─────────

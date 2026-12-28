@@ -2,6 +2,7 @@
 
 #include "Observable.hpp"
 #include "F103Models.hpp"
+#include "ToastModel.hpp"
 #include "ServiceTypes.hpp"
 #include "ff.h"
 
@@ -20,6 +21,7 @@ public:
 
     struct Output {
         Observable<StorageStatsModel>* StatsEvents;
+        Observable<ToastModel>*        Toasts;  // set by AppContainer
     };
 
     Input input;
@@ -62,6 +64,7 @@ protected:
         input.Io = 0;
         input.SdBench = 0;
         output.StatsEvents = 0;
+        output.Toasts = 0;
     }
 };
 

@@ -1,15 +1,10 @@
 #include "SdBenchmarkServiceImpl.hpp"
 #include "ff.h"
 #include "diskio.h"
-#include "DisplayStatus.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
 #include <cstring>
 #include "stm32f1xx_hal.h"
-
-static void lcdMsg(const char* msg, uint16_t color = 0xFFFF) {
-    arcana::display::statusLine(msg, color);
-}
 
 /* Global flag: set to 1 after exFAT format+mount succeeds.
  * MQTT task waits for this before connecting. */
@@ -108,21 +103,21 @@ void SdBenchmarkServiceImpl::runBenchmark() {
 
     // KEY1 (PA0) held at boot → TexFAT format (active-HIGH: pull-down)
     if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET) {
-        lcdMsg("[SD] KEY1: Formatting...", 0xFD20);  // orange
+        showToast(output.Toasts, ToastKind::Working, "Formatting SD...", ToastModel::UNTIL_NEXT);
         vTaskDelay(pdMS_TO_TICKS(2000));  // Debounce: hold 2 sec to confirm
         if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET) {
             LOG_I(ats::ErrorSource::Sdio, evt::SDIO_FORMAT_START);
             fr = texfat_format();
             if (fr == FR_OK) {
-                lcdMsg("[SD] Format OK!", 0x07E0);  // green
+                showToast(output.Toasts, ToastKind::Done, "Format OK!", 3000);
                 LOG_I(ats::ErrorSource::Sdio, evt::SDIO_FORMAT_OK);
             } else {
-                lcdMsg("[SD] Format FAILED!", 0xF800);  // red
+                showToast(output.Toasts, ToastKind::Failed, "Format FAILED!", 3000);
                 LOG_E(ats::ErrorSource::Sdio, evt::SDIO_FORMAT_FAIL, (uint32_t)fr);
             }
             vTaskDelay(pdMS_TO_TICKS(1000));
         } else {
-            lcdMsg("");  // Clear — KEY1 released early
+            closeToast(output.Toasts);  // KEY1 released early
         }
     }
 

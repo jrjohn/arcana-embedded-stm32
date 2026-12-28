@@ -69,6 +69,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc/Legacy"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FreeRTOS/Source/include"/>
@@ -101,6 +102,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc/Legacy"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FreeRTOS/Source/include"/>
@@ -216,6 +218,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc/Legacy"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FreeRTOS/Source/include"/>
@@ -248,6 +251,7 @@
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/db/arcanats/ats"/>
 									<listOptionValue builtIn="false" value="../../../Shared/Inc/view"/>
+									<listOptionValue builtIn="false" value="../../../Shared/Inc/display"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc"/>
 									<listOptionValue builtIn="false" value="../Drivers/STM32F0xx_HAL_Driver/Inc/Legacy"/>
 									<listOptionValue builtIn="false" value="../Middlewares/Third_Party/FreeRTOS/Source/include"/>

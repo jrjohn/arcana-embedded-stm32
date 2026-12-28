@@ -20,6 +20,7 @@ MainView::MainView()
     , mEcgQueue(0)
     , mLcdMutex(0)
     , mRendered()
+    , mEffect()
 {
     input.viewModel = 0;
     input.lcd = 0;
@@ -87,6 +88,7 @@ void MainView::processRender() {
     }
 
     // 3. Toast overlay — single-writer: only render task touches LCD for toast
+    if (vm.takeEffect(mEffect)) onEffect(mEffect);
     {
         bool expired = display::toastUpdate((uint32_t)xTaskGetTickCount());
         if (expired) {
@@ -102,6 +104,24 @@ void MainView::processRender() {
     }
 
     xSemaphoreGive(mLcdMutex);
+}
+
+static display::Color backgroundOf(ToastKind kind) {
+    switch (kind) {
+    case ToastKind::Progress: return display::colors::BLUE;
+    case ToastKind::Done:     return display::colors::GREEN;
+    case ToastKind::Failed:   return display::colors::RED;
+    default:                  return display::colors::ORANGE;
+    }
+}
+
+void MainView::onEffect(const LcdEffect& effect) {
+    if (effect.durationMs == 0) {
+        display::dismissToast();
+        return;
+    }
+    display::requestToast(effect.message, effect.durationMs,
+                          display::colors::WHITE, backgroundOf(effect.kind));
 }
 
 // ---------------------------------------------------------------------------

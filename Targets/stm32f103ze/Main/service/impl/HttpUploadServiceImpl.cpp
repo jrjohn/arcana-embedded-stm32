@@ -8,7 +8,6 @@
 #include "EventCodes.hpp"
 #include "FreeRTOS.h"
 #include "task.h"
-#include "DisplayStatus.hpp"
 #include "IoService.hpp"
 #include <cstdio>
 #include <cstring>
@@ -28,6 +27,7 @@ const uint16_t HttpUploadServiceImpl::PORT = UPLOAD_PORT_VALUE;
 UploadProgress g_uploadProgress = {0, 0, 0, 0};
 
 HttpUploadServiceImpl::Input HttpUploadServiceImpl::input = {0, 0, 0};
+HttpUploadServiceImpl::Output HttpUploadServiceImpl::output = {};
 
 // ---------------------------------------------------------------------------
 // Upload all pending files
@@ -108,7 +108,7 @@ uint8_t HttpUploadServiceImpl::uploadPendingFiles(Esp8266& esp) {
 
     // Clear upload progress + dismiss toast
     g_uploadProgress.currentFile = 0;
-    display::dismissToast();
+    closeToast(output.Toasts);
 
     // Restore DMA write direction before resuming ATS recording
     sd_disable_dma_reads();
@@ -450,16 +450,15 @@ bool HttpUploadServiceImpl::streamFileBody(Esp8266& esp, FIL* fp, uint32_t fileS
         // Progress log + LCD update + cancel check every ~20KB
         if (sent % (TX_CHUNK * 10) == 0 || sent == fileSize) {
             LOG_D(ats::ErrorSource::Upload, evt::UPL_PROGRESS, (uint32_t)sent);
-            // LCD toast: "Upload 1/7 23%" — static buffer (toast stores pointer)
+            // LCD toast: "Upload 1/7 23%"
             uint32_t totalSent = g_uploadProgress.resumeOffset + sent;
             uint32_t totalSize = g_uploadProgress.totalBytes;
             uint8_t pct = totalSize > 0 ? (uint8_t)(totalSent * 100ULL / totalSize) : 0;
-            static char msg[24];
+            char msg[24];
             snprintf(msg, sizeof(msg), "Upload %u/%u %u%%",
                      g_uploadProgress.currentFile,
                      g_uploadProgress.totalFiles, pct);
-            display::toast(msg, 30000, (uint32_t)xTaskGetTickCount(),
-                           display::colors::WHITE, 0x001F);  // blue bg
+            showToast(output.Toasts, ToastKind::Progress, msg, 30000);
 
             // Cancel check — don't clear flag here, let retry loop see it
             if (input.Io->isCancelRequested()) {

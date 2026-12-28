@@ -10,7 +10,6 @@
 #include "diskio.h"
 #include <cstring>
 #include <cstdio>
-#include "DisplayStatus.hpp"
 #include "SdBenchmarkService.hpp"
 #include "Log.hpp"
 #include "EventCodes.hpp"
@@ -365,9 +364,7 @@ void AtsStorageServiceImpl::storageTask(void* param) {
             // --- Safe eject: unmount, wait for card swap, remount ---
             f_mount(0, "", 0);
             LOG_I(ats::ErrorSource::Tsdb, evt::ATS_SAFE_EJECT);
-            display::toast("Safe to remove", 0x7FFFFFFF,
-                          (uint32_t)xTaskGetTickCount(),
-                          display::colors::WHITE, display::colors::GREEN);
+            showToast(self->output.Toasts, ToastKind::Done, "Safe to remove", ToastModel::UNTIL_NEXT);
 
             // Wait for KEY2 press to resume (insert card first)
             bool key2Was = false;
@@ -378,16 +375,13 @@ void AtsStorageServiceImpl::storageTask(void* param) {
                 if (!pressed) { key2Was = true; continue; }
                 if (!key2Was) continue;  // Need release-first
                 // KEY2 pressed after being released → remount
-                display::toast("Mounting...", 5000, (uint32_t)xTaskGetTickCount(),
-                              display::colors::WHITE, 0xFD20);
+                showToast(self->output.Toasts, ToastKind::Working, "Mounting...", 5000);
                 LOG_I(ats::ErrorSource::Tsdb, evt::ATS_KEY2_RESUME);
                 vTaskDelay(pdMS_TO_TICKS(1000)); // Debounce + card settle
                 sd_card_full_reinit();  // Full card re-enumeration after swap
                 f_mount(0, "", 0);  // Clear stale mount state
                 if (f_mount(&::arcana::sdbench::sFatFs, "", 1) != FR_OK) {
-                    display::toast("Mount FAILED!", 3000,
-                                  (uint32_t)xTaskGetTickCount(),
-                                  display::colors::WHITE, display::colors::RED);
+                    showToast(self->output.Toasts, ToastKind::Failed, "Mount FAILED!", 3000);
                     LOG_E(ats::ErrorSource::Tsdb, evt::ATS_REMOUNT_FAIL);
                     continue;  // Keep waiting
                 }
@@ -395,8 +389,7 @@ void AtsStorageServiceImpl::storageTask(void* param) {
             }
 
             // Reopen DBs
-            display::toast("Resumed!", 2000, (uint32_t)xTaskGetTickCount(),
-                          display::colors::WHITE, display::colors::GREEN);
+            showToast(self->output.Toasts, ToastKind::Done, "Resumed!", 2000);
             sdio_force_reinit();
             if (self->openDeviceDb()) {
                 sDevApp.attach(&self->mDeviceDb);
@@ -414,15 +407,12 @@ void AtsStorageServiceImpl::storageTask(void* param) {
 
         // --- Runtime format + restart ---
         self->mFormatRequested = false;
-        display::toast("Formatting...", 10000, (uint32_t)xTaskGetTickCount(),
-                      display::colors::WHITE, 0xFD20);
+        showToast(self->output.Toasts, ToastKind::Working, "Formatting...", 10000);
         f_mount(0, "", 0);
 
         FRESULT fr = texfat_format();
         if (fr != FR_OK) {
-            display::toast("Format FAILED!", 3000,
-                          (uint32_t)xTaskGetTickCount(),
-                          display::colors::WHITE, display::colors::RED);
+            showToast(self->output.Toasts, ToastKind::Failed, "Format FAILED!", 3000);
             LOG_E(ats::ErrorSource::Tsdb, evt::ATS_FORMAT_FAIL, (uint32_t)fr);
             vTaskDelay(pdMS_TO_TICKS(3000));
             // Retry: reinit SD + try format again next loop
@@ -433,16 +423,13 @@ void AtsStorageServiceImpl::storageTask(void* param) {
 
         // Remount (reuse SdBenchmark's FATFS)
         if (f_mount(&::arcana::sdbench::sFatFs, "", 1) != FR_OK) {
-            display::toast("Mount FAILED!", 3000,
-                          (uint32_t)xTaskGetTickCount(),
-                          display::colors::WHITE, display::colors::RED);
+            showToast(self->output.Toasts, ToastKind::Failed, "Mount FAILED!", 3000);
             vTaskDelay(pdMS_TO_TICKS(3000));
             sdio_force_reinit();
             self->mFormatRequested = true;
             continue;
         }
-        display::toast("Format OK!", 2000, (uint32_t)xTaskGetTickCount(),
-                      display::colors::WHITE, display::colors::GREEN);
+        showToast(self->output.Toasts, ToastKind::Done, "Format OK!", 2000);
         LOG_I(ats::ErrorSource::Tsdb, evt::ATS_FORMAT_OK);
 
         // Re-publish SD capacity to ViewModel
@@ -1018,8 +1005,7 @@ void AtsStorageServiceImpl::taskLoop() {
                 provisionToastShown = true;
                 if (!crypto::DeviceKey::isProvisioned()) {
                     LOG_W(ats::ErrorSource::Crypto, 0xFF00);  // debug: not provisioned
-                    display::toast("NOT PROVISIONED", 5000,
-                                   now, display::colors::WHITE, display::colors::RED);
+                    showToast(output.Toasts, ToastKind::Failed, "NOT PROVISIONED", 5000);
                 }
             }
 

@@ -16,6 +16,9 @@
 #include <cstdint>
 
 #include "Observable.hpp"
+#include "CommandService.hpp"
+#include "CounterService.hpp"
+#include "TimerService.hpp"
 
 extern "C" {
 /* F051 entry points (defined in Targets/stm32f051c8/Services/controller/App.cpp,
@@ -53,6 +56,29 @@ TEST(F051AppEntry, InitWiresDispatcherAndServices) {
      * timer start. All paths run on host stubs. */
     F051_App_Init();
     SUCCEED();
+}
+
+TEST(F051AppEntry, InitGivesTheCounterToItsCommand) {
+    using namespace arcana;
+    F051_App_Init();
+    TimerModel tick;
+    timerService.observable.notify(&tick);
+    ASSERT_GT(counterService.getCount(), 0u);
+
+    static CommandStatus status;
+    static uint32_t value;
+    status = CommandStatus::Error;
+    value = 0;
+    commandService.observable.subscribe([](CommandResponseModel* rsp, void*) {
+        status = rsp->status;
+        value = rsp->data[0] | (rsp->data[1] << 8);
+    });
+    CommandRequest req{};
+    req.key = {Cluster::Sensor, SensorCommand::GetCounter};
+    EXPECT_TRUE(commandService.executeSync(req));
+
+    EXPECT_EQ(status, CommandStatus::Success);
+    EXPECT_EQ(value, counterService.getCount());
 }
 
 TEST(F051AppEntry, RunReturnsAfterDelay) {

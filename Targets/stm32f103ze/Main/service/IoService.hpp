@@ -1,12 +1,18 @@
 #pragma once
 
 #include "ServiceTypes.hpp"
+#include "ToastModel.hpp"
 
 namespace arcana {
 namespace io {
 
 class IoService {
 public:
+    struct Output {
+        Observable<ToastModel>* Toasts;  // set by AppContainer
+    };
+    Output output;
+
     virtual ~IoService() {}
     virtual ServiceStatus initHAL() = 0;
     virtual ServiceStatus start() = 0;
@@ -24,7 +30,7 @@ public:
     virtual void disarmCancel() = 0;
 
 protected:
-    IoService() {}
+    IoService() : output() {}
 };
 
 } // namespace io

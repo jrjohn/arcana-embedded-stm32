@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BaseLcdView.hpp"
+#include "MainViewModel.hpp"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -8,8 +9,6 @@
 
 namespace arcana {
 namespace lcd {
-
-class MainViewModel;  // forward
 
 /**
  * Main dashboard view — ECG waveform + storage stats + time.
@@ -50,6 +49,7 @@ private:
     void renderTime(display::IDisplay& lcd, const LcdOutput& out, LcdOutput& rendered);
     void renderMqtt(display::IDisplay& lcd, const LcdOutput& out, LcdOutput& rendered);
 
+    static void onEffect(const LcdEffect& effect);
     static void uint32ToStr(char* buf, uint32_t value);
 
     // Render task
@@ -70,6 +70,7 @@ private:
     SemaphoreHandle_t mLcdMutex;
     StaticSemaphore_t mLcdMutexBuf;
     LcdOutput mRendered;
+    LcdEffect mEffect;  // a member: the render task has a 1 KB stack
 
     // Layout constants
     static const uint16_t VALUE_X      = 20;

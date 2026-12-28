@@ -18,6 +18,8 @@
 #include "TimerServiceImpl.hpp"
 #include "LedServiceImpl.hpp"
 #include "IoServiceImpl.hpp"
+#include <string>
+#include <vector>
 #include "SensorServiceImpl.hpp"
 #include "LightServiceImpl.hpp"
 
@@ -262,6 +264,11 @@ TEST(IoServiceTaskLoop, ManyIterationsHitsKey1HoldThresholds) {
      * format-fired path. */
     auto& s = static_cast<IoServiceImpl&>(IoServiceImpl::getInstance());
     s.clearFormatRequest();
+    static std::vector<std::string> shown;
+    shown.clear();
+    arcana::Observable<arcana::ToastModel> toasts("Toasts");
+    toasts.subscribe([](arcana::ToastModel* m, void*) { shown.push_back(m->text); });
+    s.output.Toasts = &toasts;
     g_hal_gpio_read_call_count  = 0;
     g_hal_gpio_read_abort_after = 50;
     try {
@@ -271,6 +278,11 @@ TEST(IoServiceTaskLoop, ManyIterationsHitsKey1HoldThresholds) {
         SUCCEED();
     }
     g_hal_gpio_read_abort_after = 0;
+    s.output.Toasts = nullptr;
+    ASSERT_GE(shown.size(), 3u);
+    EXPECT_EQ(shown[0], "Hold 2s...");
+    EXPECT_EQ(shown[1], "Format 1s..");
+    EXPECT_EQ(shown[2], "Format!");
     /* After 20 iterations the hold counter triggered the format request */
     EXPECT_TRUE(s.isFormatRequested());
     s.clearFormatRequest();
