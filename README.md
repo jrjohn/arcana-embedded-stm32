@@ -495,19 +495,23 @@ git push → Jenkins (Docker) → Build (F051+F103) → GTest → lcov → Sonar
 
 - [STM32CubeIDE](https://www.st.com/en/development-tools/stm32cubeide.html) 1.13+
 - ARM GNU Toolchain 13.3
+- CMake and Make (command line build)
 - OpenOCD 0.12+ (for command-line flash)
 
 ### Command Line
 
 ```bash
-# Build
-export PATH="/Applications/STM32CubeIDE.app/.../tools/bin:$PATH"
-cd Targets/stm32f103ze/Debug
-make -j$(nproc) all
+# Once: your Wi-Fi and server settings (not in git)
+cp Targets/stm32f103ze/Main/core/Credentials.hpp.template \
+   Targets/stm32f103ze/Main/core/Credentials.hpp
+
+# Build both targets; arm-none-eabi-gcc must be on the PATH
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 
 # Flash
 openocd -f interface/cmsis-dap.cfg -c "transport select swd" \
-  -f target/stm32f1x.cfg -c "program arcana-embedded-f103.elf verify reset exit"
+  -f target/stm32f1x.cfg -c "program build/arcana-f103.elf verify reset exit"
 
 # Monitor serial
 python3 read_serial.py    # /dev/tty.usbserial-1120 @ 115200
