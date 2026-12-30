@@ -14,6 +14,8 @@
  *     covering: success / cipstart-fail / sendOK-fail / +IPD-no-frame /
  *     server-already-done.
  */
+#include <string>
+#include <vector>
 #include <gtest/gtest.h>
 
 #include <cstring>
@@ -386,8 +388,19 @@ TEST(HttpUploadPending, FullSuccessTriggersMarkUploadedAndDeviceAts) {
     pushOneUploadFileSequence();   // for 20260301.ats
     pushOneUploadFileSequence();   // for device.ats follow-up
 
+    static std::vector<std::string> shown;
+    shown.clear();
+    arcana::Observable<arcana::ToastModel> toasts("Toasts");
+    toasts.subscribe([](arcana::ToastModel* m, void*) {
+        shown.push_back(m->durationMs ? m->text : "closed");
+    });
+    HttpUploadServiceImpl::output.Toasts = &toasts;
     uint8_t n = HttpUploadServiceImpl::uploadPendingFiles(esp);
+    HttpUploadServiceImpl::output.Toasts = nullptr;
     EXPECT_EQ(n, 1u);
+    ASSERT_GE(shown.size(), 2u);
+    EXPECT_EQ(shown.front(), "Upload 1/1 100%");
+    EXPECT_EQ(shown.back(), "closed");
 }
 
 TEST(HttpUploadFile, AlreadyConnectedRecoveryPath) {

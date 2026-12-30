@@ -7,6 +7,7 @@
 #define ARCANA_COMMAND_SERVICE_HPP
 
 #include "CommandDispatcher.hpp"
+#include "GetCounterCommand.hpp"
 
 namespace arcana {
 
@@ -23,8 +24,9 @@ public:
 
     /**
      * @brief Initialize the command service and register built-in commands
+     * @param readCounter value of Sensor::GetCounter
      */
-    void init();
+    void init(CounterReader readCounter);
 
     /**
      * @brief Execute a command request (async via observable)

@@ -35,7 +35,7 @@ inline void clearStatusLine() {
 
 // ── Toast — request/render split (single-writer: render task only) ──
 
-/** ToastRequest: any task writes here (data only, no LCD access) */
+/** ToastRequest: the next toast to draw. Services do not use it: they publish a ToastModel. */
 struct ToastRequest {
     char text[24];           // internal buffer (no dangling pointers)
     Color fg, bg;
@@ -49,7 +49,7 @@ inline ToastRequest& toastRequest() {
     return s;
 }
 
-/** Request toast from any task (thread-safe: only writes data, no LCD) */
+/** Render task only */
 inline void requestToast(const char* msg, uint32_t durationMs,
                          Color fg = colors::WHITE, Color bg = colors::DARKGRAY) {
     ToastRequest& r = toastRequest();
@@ -63,7 +63,7 @@ inline void requestToast(const char* msg, uint32_t durationMs,
     r.pending = true;
 }
 
-/** Dismiss toast from any task */
+/** Render task only */
 inline void dismissToast() {
     toastRequest().dismiss = true;
 }
@@ -139,7 +139,7 @@ inline bool toastUpdate(uint32_t currentTick) {
 
     // Active toast: check expiry or repaint
     if (!ts.active) return false;
-    if (currentTick >= ts.dismissTick) {
+    if ((int32_t)(currentTick - ts.dismissTick) >= 0) {  // also right when the tick wraps
         ts.active = false;
         if (g_display) {
             g_display->fillRect(ts.x, ts.y, ts.w, ts.h, colors::BLACK);
@@ -149,14 +149,6 @@ inline bool toastUpdate(uint32_t currentTick) {
     toastRedraw(ts, toastRequest().text);
     return false;
 }
-
-// Backward-compatible wrappers (redirect to requestToast)
-inline void toast(const char* msg, uint32_t durationMs, uint32_t /*currentTick*/,
-                  Color fg = colors::WHITE, Color bg = colors::DARKGRAY, uint8_t /*scale*/ = 2) {
-    requestToast(msg, durationMs, fg, bg);
-}
-
-inline void clearToast() { dismissToast(); }
 
 } // namespace display
 } // namespace arcana

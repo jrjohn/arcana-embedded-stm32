@@ -5,7 +5,6 @@
 
 #include "CommandService.hpp"
 #include "PingCommand.hpp"
-#include "GetCounterCommand.hpp"
 
 namespace arcana {
 
@@ -16,7 +15,8 @@ CommandService commandService;
 static PingCommand pingCommand;
 static GetCounterCommand getCounterCommand;
 
-void CommandService::init() {
+void CommandService::init(CounterReader readCounter) {
+    getCounterCommand.setReader(readCounter);
     registry_.registerCommand(&pingCommand);
     registry_.registerCommand(&getCounterCommand);
 }

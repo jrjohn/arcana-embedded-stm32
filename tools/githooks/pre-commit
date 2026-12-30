@@ -20,7 +20,7 @@ while IFS= read -r f; do
         echo "pre-commit: $f — new .c under Main/. Use C++ (AGENTS.md R7)" >&2
         fail=1
     elif [[ "$f" =~ ^Shared/(Inc|Src)/[^/]+$ ]]; then
-        echo "pre-commit: $f — new source directly in Shared/Inc|Src. Put it under core/, command/, db/ or view/ (AGENTS.md §2)" >&2
+        echo "pre-commit: $f — new source directly in Shared/Inc|Src. Put it under core/, command/, db/, display/ or view/ (AGENTS.md §2)" >&2
         fail=1
     fi
 done <<< "$(git diff --cached --name-only --diff-filter=AR)"

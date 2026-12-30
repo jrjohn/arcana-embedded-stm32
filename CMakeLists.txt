@@ -66,6 +66,7 @@ target_include_directories(arcana-f051.elf PRIVATE
     Shared/Inc/db/arcanats
     Shared/Inc/db/arcanats/ats
     Shared/Inc/view
+    Shared/Inc/display
 )
 target_compile_options(arcana-f051.elf PRIVATE
     $<$<COMPILE_LANGUAGE:C>:${F051_MCU_FLAGS} -Wall -fdata-sections -ffunction-sections -std=gnu11>
@@ -140,6 +141,7 @@ target_include_directories(arcana-f103.elf PRIVATE
     ${F103_ROOT}/Main/driver
     ${F103_ROOT}/Main/transport/ble
     ${F103_ROOT}/Main/transport/wifi
+    ${F103_ROOT}/Main/transport/syslog
     ${F103_ROOT}/Main/core
     ${F103_ROOT}/Main/core/model
     ${F103_ROOT}/Main/view
@@ -157,6 +159,7 @@ target_include_directories(arcana-f103.elf PRIVATE
     Shared/Inc/db/arcanats
     Shared/Inc/db/arcanats/ats
     Shared/Inc/view
+    Shared/Inc/display
     Shared/Inc/nanopb
     Shared/Inc/mbedtls
 )

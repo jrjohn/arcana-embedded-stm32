@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Esp8266.hpp"
+#include "ToastModel.hpp"
 #include "ff.h"
 #include <cstdint>
 
@@ -39,6 +40,11 @@ public:
         io::IoService*                 Io;
     };
     static Input input;
+
+    struct Output {
+        Observable<ToastModel>* Toasts;  // set by AppContainer
+    };
+    static Output output;
 
     /**
      * Upload all pending .ats files + device.ats.

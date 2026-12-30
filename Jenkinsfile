@@ -64,11 +64,13 @@ pipeline {
                 // other's container). Same fail-fast behaviour as the former separate sh steps.
                 sh '''
                     COV_CTR="stm32-cov-$(printf '%s' "${BRANCH_NAME}-${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
-                    docker rm -f "$COV_CTR" 2>/dev/null || true
+                    trap 'docker rm -fv "$COV_CTR" >/dev/null 2>&1 || true' EXIT
+                    trap 'exit 143' TERM INT HUP
+                    docker rm -fv "$COV_CTR" 2>/dev/null || true
                     docker create --name "$COV_CTR" stm32-test:ci
                     docker cp "$COV_CTR":/workspace/coverage.info . 2>/dev/null || echo 'No coverage.info'
                     docker cp "$COV_CTR":/workspace/coverage.xml  . 2>/dev/null || echo 'No coverage.xml'
-                    docker rm "$COV_CTR" || true
+                    docker rm -fv "$COV_CTR" || true
                 '''
                 sh "ls -lh coverage.info 2>/dev/null || true"
             }
@@ -117,10 +119,12 @@ pipeline {
                 sh '''
                     OUT_CTR="${APP_NAME}-out-$(printf '%s' "${BRANCH_NAME}-${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
                     FW_DIR="/tmp/${OUT_CTR}-firmware"
-                    docker rm -f "$OUT_CTR" 2>/dev/null || true
+                    trap 'docker rm -fv "$OUT_CTR" >/dev/null 2>&1 || true; rm -rf "${FW_DIR:?}"' EXIT
+                    trap 'exit 143' TERM INT HUP
+                    docker rm -fv "$OUT_CTR" 2>/dev/null || true
                     docker create --name "$OUT_CTR" "stm32-app-build:${VERSION}" 2>/dev/null || true
                     rm -rf "$FW_DIR" && docker cp "$OUT_CTR":/artifacts/ "$FW_DIR/" 2>/dev/null || echo No artifacts dir
-                    docker rm "$OUT_CTR" 2>/dev/null || true
+                    docker rm -fv "$OUT_CTR" 2>/dev/null || true
                     ls -la "$FW_DIR/" 2>/dev/null || echo No firmware output
                     rm -rf "$FW_DIR"
                 '''
@@ -144,6 +148,8 @@ pipeline {
                     def sqRc = sh(returnStatus: true, script: """
                         SQ="arcana-safe-qube-\$(printf '%s' "\${BRANCH_NAME}-\${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
                         trap 'docker rm -fv "\$SQ" >/dev/null 2>&1 || true' EXIT
+                        # sh skips the EXIT trap when Jenkins stops the step (abort, timeout): make TERM a normal exit
+                        trap 'exit 143' TERM INT HUP
                         docker rm -fv "\$SQ" 2>/dev/null || true
                         # Pinned in tools/safe-qube.version; NO :latest fallback (an unpinned image would
                         # change the verdict without a commit here).
@@ -198,7 +204,9 @@ pipeline {
                     # at once used the same name and one's `docker rm -f` deleted the other's container
                     # (arcana-ios PR-14/PR-15, 2026-09-30: "destination ...:/src must be a directory").
                     AQ="arcana-arch-qube-stm32-$(printf '%s' "${BRANCH_NAME}-${BUILD_NUMBER}" | tr -c 'A-Za-z0-9_.-' '-')"
-                    docker rm -f "$AQ" 2>/dev/null || true
+                    trap 'docker rm -fv "$AQ" >/dev/null 2>&1 || true' EXIT
+                    trap 'exit 143' TERM INT HUP
+                    docker rm -fv "$AQ" 2>/dev/null || true
                     # Same pinned image as tools/arch-check.sh: tools/arch-qube.version, tried on
                     # ghcr.io then arcana.boo. NO :latest fallback — an unpinned image changes the
                     # verdict without a commit in this repo (it broke arcana-embedded-esp32's CI).
@@ -220,7 +228,7 @@ pipeline {
                     set -e
                     mkdir -p arch-qube-reports
                     docker cp "$AQ":/output/. arch-qube-reports/ 2>/dev/null || true
-                    docker rm -f "$AQ" 2>/dev/null || true
+                    docker rm -fv "$AQ" 2>/dev/null || true
                     exit $AQ_RC
                 '''
             }

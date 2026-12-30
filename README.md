@@ -268,15 +268,17 @@ Ili9341Lcd ──► Ili9341Display ──► IDisplay* (g_display)
 |-----------|----------|---------|
 | `IDisplay` | `Shared/Inc/display/` | Abstract interface — View never sees hardware |
 | `Ili9341Display` | `Services/Driver/` | Adapter: delegates to Ili9341Lcd |
-| `MutexDisplay` | `Shared/Inc/display/` | Thread-safe decorator (disabled: 88B RAM) |
-| `DisplayStatus` | `Shared/Inc/display/` | statusLine() + toast() + headerBar() |
-| `Widget` | `Shared/Inc/display/` | Base widget + WidgetGroup + focus navigation |
-| `FormWidgets` | `Shared/Inc/display/` | Label, Checkbox, RadioGroup, Slider, ProgressBar |
-| `DialogWidgets` | `Shared/Inc/display/` | AlertDialog, ConfirmDialog, Toast |
+| `MutexDisplay` | `Shared/Inc/view/` | Thread-safe decorator (disabled: 88B RAM) |
+| `DisplayStatus` | `Shared/Inc/view/` | statusLine() + toast() + headerBar() |
+| `Widget` | `Shared/Inc/view/` | Base widget + WidgetGroup + focus navigation |
+| `FormWidgets` | `Shared/Inc/view/` | Label, Checkbox, RadioGroup, Slider, ProgressBar |
+| `DialogWidgets` | `Shared/Inc/view/` | AlertDialog, ConfirmDialog, Toast |
 | `ViewManager` | `Services/View/` | Stack navigation: push/pop + swipe switching |
-| `DisplayConfig` | `Shared/Inc/display/` | Feature flags — compile-time on/off (zero cost) |
+| `DisplayConfig` | `Shared/Inc/view/` | Feature flags — compile-time on/off (zero cost) |
 
 **Toast: repaint-on-top** — ILI9341 has no hardware layers, MCU has no RAM for framebuffer (240x320x2=150KB > 64KB RAM). Toast redraws every render cycle as the last step in `processRender()`. On dismiss, `onEnter()` + `dirty=0xFF` forces full screen rebuild.
+
+Services do not draw: `showToast(output.Toasts, kind, text, ms)` reaches `MainViewModel`, which hands it to `MainView` once as an `LcdEffect`. A newer toast replaces one that was not shown yet.
 
 ### ArcanaTS v2 (Time-Series Database)
 
@@ -314,7 +316,8 @@ Targets/stm32f103ze/
 │   │       └── Wifi/Mqtt/Led/Light/SdStorage/IoServiceImpl
 │   ├── transport/                      # Network adapters (split from driver/)
 │   │   ├── ble/     Hc08Ble.{hpp,cpp}  (BLE 4.0 UART AT)
-│   │   └── wifi/    Esp8266, EspFlasher (Wi-Fi + firmware flasher)
+│   │   ├── wifi/    Esp8266, EspFlasher (Wi-Fi + firmware flasher)
+│   │   └── syslog/  SyslogAppender     (log lines over UDP)
 │   ├── driver/                         # Pure HAL drivers
 │   │   ├── Ili9341Lcd (FSMC), SdCard (SDIO DMA)
 │   │   ├── I2cBus, DhtSensor, Ap3216cSensor, Mpu6050Sensor
@@ -539,7 +542,7 @@ into `Main/{service, transport, driver, view, core, command}` — ranked by impa
 |---|-----|----------------|
 | 1 | **Cross-platform navigational parity** | ESP32 `main/` ↔ STM32 `Main/` ↔ Android `app/src/main/`. Devs switching repos find the same tree shape — services, transports, views, core all in the same relative positions. |
 | 2 | **Feature folders for views** | `view/main/{MainView, MainViewModel}` co-locates screen + its VM. Future `view/setting/`, `view/history/` slot in identically. Scales to N screens without renaming patterns. |
-| 3 | **Transport layer explicit** | `transport/{ble, wifi}` separates network adapters (HC-08, ESP8266 AT-command drivers) from pure HAL (`driver/`). Clearer when a change touches "how we talk to the network" vs "how we talk to silicon". |
+| 3 | **Transport layer explicit** | `transport/{ble, wifi, syslog}` separates network adapters (HC-08, ESP8266 AT-command drivers, log over UDP) from pure HAL (`driver/`). Clearer when a change touches "how we talk to the network" vs "how we talk to silicon". |
 | 4 | **Interface vs implementation split** | `service/` holds contracts, `service/impl/` holds implementations. Review diff obviously touches one or the other — contract changes get more scrutiny. |
 | 5 | **`Shared/Inc` becomes scannable** | Previously ~15 files flat at `Shared/Inc/`. Now `core/{event,log,model,validation,types}` + `command/{codec,security}` + `db/arcanats/ats` + `view/`. Scoped `-I` paths; bare-leaf includes still work. |
 | 6 | **Role-descriptive names** | `F103App.cpp` → `App.cpp`; `Controller` → `AppContainer`; `LcdView` → `BaseLcdView`; `LcdViewModel` → `MainViewModel`. Names describe what things *are*, not what target or legacy layer they came from. |

@@ -11,7 +11,8 @@ enum class F103ModelType : uint8_t {
     LedFrame       = 103,
     Light          = 104,
     StorageStats   = 105,
-    SdBenchmark    = 106
+    SdBenchmark    = 106,
+    Toast          = 107
 };
 
 class SensorDataModel : public Model {

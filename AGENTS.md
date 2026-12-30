@@ -41,12 +41,13 @@ counts there. `Targets/stm32f103ze-bootloader` is a separate Makefile project, n
 | Layer | Path | Contains | May depend on |
 |---|---|---|---|
 | Entry + DI | F103 `Main/App.cpp`, `Main/AppContainer.{hpp,cpp}`; F051 `Main/App.cpp` | `App_Init`, construction, `wireServices()` | everything — the only place allowed to include `*Impl.hpp` |
-| View | F103 `Main/view/` (`BaseLcdView`, `main/MainView`, `MainViewModel`); widgets in `Shared/Inc/view/` | MVVM: ViewModel subscribes to Observables, View draws through `IDisplay` | core, `IDisplay`; never a service |
+| View | F103 `Main/view/` (`BaseLcdView`, `main/MainView`, `MainViewModel`); widgets in `Shared/Inc/view/` | MVVM: ViewModel subscribes to Observables, View draws through `IDisplay`. A service shows a toast with `showToast(output.Toasts, ...)`: the ViewModel hands it to the View once, as an `LcdEffect` | core, `IDisplay`; never a service |
 | Service | F103 `Main/service/<X>Service.hpp` + `Main/service/impl/<X>ServiceImpl.{hpp,cpp}`; F051 `Main/service/` (concrete) | business logic, one responsibility each, `Input`/`Output` structs of `Observable<T>*` | other service **interfaces**, transport, driver, command, db, core |
 | Command | F103 `Main/command/`, F051 `Main/command/`, `Shared/{Inc,Src}/command/` (codec, security) | frame codec, dispatcher, registry, crypto | core |
-| Transport | F103 `Main/transport/{ble,wifi}/` (`Hc08Ble`, `Esp8266`, `EspFlasher`) | radio / UART-modem I/O | HAL, core |
-| Driver | F103 `Main/driver/` | one class per chip (I2C sensors, ILI9341, SD card, FatFs port) | HAL, core, `Shared/Inc/view/IDisplay.hpp` |
+| Transport | F103 `Main/transport/{ble,wifi,syslog}/` (`Hc08Ble`, `Esp8266`, `EspFlasher`, `SyslogAppender`) | radio / UART-modem I/O | HAL, core |
+| Driver | F103 `Main/driver/` | one class per chip (I2C sensors, ILI9341, SD card, FatFs port) | HAL, core, `Shared/Inc/display/IDisplay.hpp` |
 | DB | `Shared/{Inc,Src}/db/arcanats/` | ArcanaTs time-series storage behind `IFilePort` | core |
+| Display interface | `Shared/Inc/display/` | `IDisplay`, colours: what the driver implements and the View draws through | nothing above it |
 | Core | `Shared/{Inc,Src}/core/{event,log,model,validation,types}/`, F103 `Main/core/` (+`core/model/`) | `Observable<T>`, `Model`, logging, value types, board helpers | nothing above it |
 | Vendor (do not edit) | `Targets/*/Core`, `Drivers`, `Middlewares` (CubeMX), `Shared/Src/{mbedtls,nanopb}`, `uECC` | generated / third-party | — edit CubeMX code only inside `USER CODE` blocks |
 

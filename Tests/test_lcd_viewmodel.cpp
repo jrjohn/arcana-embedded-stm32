@@ -231,3 +231,48 @@ TEST(LcdViewModelObservers, NotifyDrivesAllStaticCallbacks) {
     EXPECT_TRUE(vm.output().mqttConnected);
     EXPECT_TRUE(vm.output().mqttKnown);
 }
+
+// ── Effect: a toast is handed over once ────────────────────────────────────
+
+using arcana::lcd::LcdEffect;
+using arcana::ToastKind;
+using arcana::ToastModel;
+
+TEST(LcdViewModelEffect, AToastIsTakenOnce) {
+    Observable<ToastModel> toasts("Toasts");
+    MainViewModel vm;
+    vm.input.Toasts = &toasts;
+    vm.init(nullptr);
+    LcdEffect effect = {};
+    EXPECT_FALSE(vm.takeEffect(effect));
+
+    arcana::showToast(&toasts, ToastKind::Failed, "Mount FAILED!", 3000);
+
+    EXPECT_EQ(vm.output().dirty, 0) << "a toast is no state";
+    ASSERT_TRUE(vm.takeEffect(effect));
+    EXPECT_STREQ(effect.message, "Mount FAILED!");
+    EXPECT_EQ(effect.durationMs, 3000u);
+    EXPECT_EQ(effect.kind, ToastKind::Failed);
+    EXPECT_FALSE(vm.takeEffect(effect));
+}
+
+TEST(LcdViewModelEffect, ANewerToastReplacesOneNotShownYet) {
+    Observable<ToastModel> toasts("Toasts");
+    MainViewModel vm;
+    vm.input.Toasts = &toasts;
+    vm.init(nullptr);
+
+    arcana::closeToast(&toasts);
+    arcana::showToast(&toasts, ToastKind::Working, "a text longer than 23 characters", 1);
+
+    LcdEffect effect = {};
+    ASSERT_TRUE(vm.takeEffect(effect));
+    EXPECT_STREQ(effect.message, "a text longer than 23 c");
+    EXPECT_EQ(effect.durationMs, 1u);
+    EXPECT_FALSE(vm.takeEffect(effect));
+}
+
+TEST(LcdViewModelEffect, AServiceWithoutAChannelShowsNothing) {
+    arcana::showToast(nullptr, ToastKind::Done, "nobody listens", 1000);
+    arcana::closeToast(nullptr);
+}

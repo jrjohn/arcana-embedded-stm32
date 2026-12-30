@@ -380,3 +380,45 @@ TEST(MainViewProcess, ProcessRenderToastExpiryRedrawsView) {
 
     arcana::display::g_display = nullptr;
 }
+
+// ── Effect → toast ─────────────────────────────────────────────────────────
+
+TEST(MainViewProcess, AnEffectIsDrawnOnceAndClosed) {
+    arcana::Observable<arcana::ToastModel> toasts("Toasts");
+    MainView v;
+    StubDisplay d;
+    MainViewModel vm;
+    vm.input.Toasts = &toasts;
+    vm.init(nullptr);
+    v.init();
+    v.input.lcd       = &d;
+    v.input.viewModel = &vm;
+    arcana::display::g_display = &d;
+
+    const struct { arcana::ToastKind kind; Color background; } kinds[] = {
+        {arcana::ToastKind::Working,  arcana::display::colors::ORANGE},
+        {arcana::ToastKind::Progress, arcana::display::colors::BLUE},
+        {arcana::ToastKind::Done,     arcana::display::colors::GREEN},
+        {arcana::ToastKind::Failed,   arcana::display::colors::RED},
+    };
+    for (const auto& k : kinds) {
+        d.strings.clear();
+        arcana::showToast(&toasts, k.kind, "Resumed!", 2000);
+        MainViewTestAccess::processRender(v);
+        EXPECT_TRUE(d.shows("Resumed!"));
+        EXPECT_EQ(arcana::display::toastState().bg, k.background);
+        EXPECT_FALSE(arcana::display::toastRequest().pending);
+    }
+
+    /* Closing it paints the screen under it again, once */
+    d.strings.clear();
+    arcana::closeToast(&toasts);
+    MainViewTestAccess::processRender(v);
+    EXPECT_FALSE(d.shows("Resumed!"));
+    EXPECT_TRUE(d.shows("Temperature"));
+    EXPECT_EQ(d.fillScreenCalls, 1u);
+    MainViewTestAccess::processRender(v);
+    EXPECT_EQ(d.fillScreenCalls, 1u);
+
+    arcana::display::g_display = nullptr;
+}
