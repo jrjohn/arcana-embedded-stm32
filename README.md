@@ -674,11 +674,11 @@ penalty was over-weighted). Other dimensions untouched by the rename.
 - [x] ArcanaTS partial block encryption fix
 - [x] Migrate all printf → ArcanaLog structured event codes (111 → 0)
 - [x] Command session gate (ECDH required before any command, BLE and MQTT)
-- [x] TLS everywhere (OTA, upload, registration)
+- [x] TLS for upload and registration, and in the OTA download code (nothing starts an OTA yet)
 - [x] Registration-embedded ECDH key exchange (micro-ecc uECC P-256)
 - [x] ECDSA server authentication (company private key signing, verified on-device)
 - [x] Server device_token table (key rotation on re-register)
-- [x] Syslog info leak mitigation (event codes only, no params)
+- [x] Syslog lines carry event codes only, no params (not sent yet)
 - [x] ECG decoupled via EcgSampleCallback (Service → callback → Controller → View)
 - [x] BLE sensor push encrypted (ChaCha20 FrameCodec sid=0x20, replaces plain JSON)
 - [x] Unified BLE/MQTT crypto (no mbedtls on the session path — uECC+ChaCha20+HMAC-SHA256)
