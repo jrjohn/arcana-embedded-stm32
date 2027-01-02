@@ -112,8 +112,8 @@ claims:
     wired: [KeyStore]
     tests: [Tests/test_keystore.cpp, CorruptedSecretFailsCrc]
   - id: logging
-    readme: "Structured LOG_* macros → Serial + ATS file + Syslog"
-    wired: [SyslogAppender]
+    readme: "Structured LOG_* macros → Serial + ATS file"
+    wired: [AtsAppender]
     tests: [Tests/test_appenders.cpp, Tests/test_log.cpp]
 non_features:
   - readme: "Flash (text+data) | "
