@@ -317,7 +317,7 @@ Targets/stm32f103ze/
 │   ├── transport/                      # Network adapters (split from driver/)
 │   │   ├── ble/     Hc08Ble.{hpp,cpp}  (BLE 4.0 UART AT)
 │   │   ├── wifi/    Esp8266, EspFlasher (Wi-Fi + firmware flasher)
-│   │   └── syslog/  SyslogAppender     (log lines over UDP)
+│   │   └── syslog/  SyslogAppender     (Experimental: queues log lines, never sent)
 │   ├── driver/                         # Pure HAL drivers
 │   │   ├── Ili9341Lcd (FSMC), SdCard (SDIO DMA)
 │   │   ├── I2cBus, DhtSensor, Ap3216cSensor, Mpu6050Sensor
@@ -420,7 +420,7 @@ Device                                    Server
 
 | Layer | Protection |
 |-------|-----------|
-| Transport | TLS/SSL (MQTT 8883, HTTPS registration, OTA, upload) — ESP8266 `AT+CIPSTART="SSL"` does **not** verify the server certificate; registration authenticity comes from the ECDSA check below |
+| Transport | TLS/SSL (MQTT 8883, HTTPS registration, OTA, upload) — the OTA download is tested on the host, but nothing on the device starts one yet; ESP8266 `AT+CIPSTART="SSL"` does **not** verify the server certificate; registration authenticity comes from the ECDSA check below |
 | Sensor data | ChaCha20 + comm_key (rotates on re-register), encrypted but not authenticated |
 | Commands | ChaCha20 + HMAC-SHA256 + session key (BLE and MQTT share identical path) |
 | Command access | Session gate — no command runs before an ECDH key exchange, on BLE and MQTT alike |
@@ -428,7 +428,7 @@ Device                                    Server
 | Server auth | ECDSA signature on server_pub (company private key), verified on-device with `uECC_verify`; bad signature rejects registration |
 | Device key of an unprovisioned board | Derived from a **public placeholder** in the source (`DeviceKey.hpp`) and the UID. Write your own fleet master to the KeyStore flash pages before you ship (layout in `KeyStore.hpp`; this repo has no tool that writes them). Until then the board shows "NOT PROVISIONED" and logs a warning |
 | Key storage | Device: flash KeyStore (A/B key pages, CRC-32 checked). RDP Level 1 must be set at provisioning — this repo does not set it |
-| Logging | Structured LOG_* macros → Serial + ATS file + Syslog (no operational detail in UDP) |
+| Logging | Structured LOG_* macros → Serial + ATS file + Syslog (Syslog is **Experimental**: lines are queued but not sent, because the ESP8266 link is in use by MQTT) |
 
 ### F103 Build Output
 
@@ -542,7 +542,7 @@ into `Main/{service, transport, driver, view, core, command}` — ranked by impa
 |---|-----|----------------|
 | 1 | **Cross-platform navigational parity** | ESP32 `main/` ↔ STM32 `Main/` ↔ Android `app/src/main/`. Devs switching repos find the same tree shape — services, transports, views, core all in the same relative positions. |
 | 2 | **Feature folders for views** | `view/main/{MainView, MainViewModel}` co-locates screen + its VM. Future `view/setting/`, `view/history/` slot in identically. Scales to N screens without renaming patterns. |
-| 3 | **Transport layer explicit** | `transport/{ble, wifi, syslog}` separates network adapters (HC-08, ESP8266 AT-command drivers, log over UDP) from pure HAL (`driver/`). Clearer when a change touches "how we talk to the network" vs "how we talk to silicon". |
+| 3 | **Transport layer explicit** | `transport/{ble, wifi, syslog}` separates network adapters (HC-08, ESP8266 AT-command drivers, log over UDP, not sent yet) from pure HAL (`driver/`). Clearer when a change touches "how we talk to the network" vs "how we talk to silicon". |
 | 4 | **Interface vs implementation split** | `service/` holds contracts, `service/impl/` holds implementations. Review diff obviously touches one or the other — contract changes get more scrutiny. |
 | 5 | **`Shared/Inc` becomes scannable** | Previously ~15 files flat at `Shared/Inc/`. Now `core/{event,log,model,validation,types}` + `command/{codec,security}` + `db/arcanats/ats` + `view/`. Scoped `-I` paths; bare-leaf includes still work. |
 | 6 | **Role-descriptive names** | `F103App.cpp` → `App.cpp`; `Controller` → `AppContainer`; `LcdView` → `BaseLcdView`; `LcdViewModel` → `MainViewModel`. Names describe what things *are*, not what target or legacy layer they came from. |
@@ -591,8 +591,8 @@ Firmware was rebuilt clean between every phase; all 42 host tests stayed green e
 | **Forward secrecy of command sessions** | Both sides use a fresh key pair per session. This does not hold for the registration comm_key: the server derives its key pair from COMPANY_PRIV |
 | **DB has zero secrets** | Only device_pub + count stored; comm_key derived on-the-fly from COMPANY_PRIV |
 | **Command session gate** | No command runs before an ECDH key exchange (same entry point for BLE and MQTT) |
-| **Structured logging** | All 111 printf migrated to LOG_* event codes — flows to Serial/ATS/Syslog |
-| **TLS everywhere** | MQTT, registration, OTA, upload all use SSL/TLS |
+| **Structured logging** | All 111 printf migrated to LOG_* event codes — flows to Serial and the ATS file (Syslog: not sent yet) |
+| **TLS everywhere** | MQTT, registration and upload use SSL/TLS; so does the OTA download, which nothing starts yet |
 | **micro-ecc (uECC)** | Lightweight P-256 ECDH (~600B stack vs mbedtls ~1.5KB) — fits in MQTT task |
 
 ### Known Limitations
@@ -612,7 +612,7 @@ Firmware was rebuilt clean between every phase; all 42 host tests stayed green e
 | **COMPANY_PRIV is single root secret** | If leaked + DB breached = all devices compromised | HSM / multi-key per customer / monitoring |
 | **comm_key lifetime** | Valid until re-register (no auto-expiry) | Add expires_in enforcement + periodic re-register |
 | **Non-standard protocol** | Custom ECDH+ECDSA+ChaCha20, not OAuth/mTLS/X.509 | Document thoroughly, security audit |
-| **Syslog UDP unencrypted** | Event codes only (no params), but still visible | Migrate to MQTT publish or TLS syslog |
+| **Syslog UDP unencrypted** | Not sent at the moment. Once it is: event codes only (no params), but visible | Migrate to MQTT publish or TLS syslog |
 
 ### Risk Mitigation
 
