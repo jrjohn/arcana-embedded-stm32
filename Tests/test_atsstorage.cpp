@@ -19,8 +19,10 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <new>
+#include <string>
 #include <vector>
 
 #include "stm32f1xx_hal.h"
@@ -261,6 +263,33 @@ TEST(AtsStorageCredentials, SaveLoadRoundTrip) {
     EXPECT_TRUE(s.loadCredentials(loaded, sizeof(loaded), loadedLen));
     EXPECT_EQ(loadedLen, 232u);
     EXPECT_EQ(0, std::memcmp(loaded, toSave, 232));
+}
+
+/* The record itself is plain; the database must encrypt it before it reaches the card. */
+TEST(AtsStorageCredentials, NotReadableOnTheCard) {
+    resetEnvironment();
+    auto& s = storage();
+    ASSERT_TRUE(bootStorage());
+    const std::string secret = "a-password-nobody-may-read";
+    uint8_t rec[232] = {};
+    std::memcpy(rec, secret.data(), secret.size());
+    ASSERT_TRUE(s.saveCredentials(rec, sizeof(rec)));
+
+    std::vector<uint8_t> file(1024 * 1024);
+    UINT len = 0;
+    ASSERT_EQ(test_ff_read("device.ats", file.data(), (UINT)file.size(), &len), FR_OK);
+    ASSERT_GT(len, sizeof(rec));
+    EXPECT_EQ(std::search(file.begin(), file.begin() + len, secret.begin(), secret.end()), file.begin() + len);
+}
+
+TEST(AtsStorageCredentials, FailedWriteIsReported) {
+    resetEnvironment();
+    auto& s = storage();
+    ASSERT_TRUE(bootStorage());
+    uint8_t rec[232] = {1};
+    test_ff_fail_write(100);
+    EXPECT_FALSE(s.saveCredentials(rec, sizeof(rec)));
+    test_ff_fail_write(0);
 }
 
 TEST(AtsStorageCredentials, SaveTooLongRejected) {

@@ -859,7 +859,7 @@ bool AtsStorageServiceImpl::loadCredentials(uint8_t* outBuf, uint16_t bufSize,
     if (n == 0) return false;
 
     // data starts at offset 4 (after ts)
-    uint16_t dataLen = 232;
+    uint16_t dataLen = CREDENTIALS_MAX;
     if (dataLen > bufSize) dataLen = bufSize;
     memcpy(outBuf, rec + 4, dataLen);
     outLen = dataLen;
@@ -869,7 +869,7 @@ bool AtsStorageServiceImpl::loadCredentials(uint8_t* outBuf, uint16_t bufSize,
 bool AtsStorageServiceImpl::saveCredentials(const uint8_t* data, uint16_t len) {
     LOG_D(ats::ErrorSource::Tsdb, evt::ATS_CRED_SAVE_START);
     if (!mDeviceDbReady || mDeviceDb.getChannelCount() < 3) return false;
-    if (len > 232) return false;
+    if (len > CREDENTIALS_MAX) return false;
 
     uint8_t rec[236];
     memset(rec, 0, sizeof(rec));
@@ -880,9 +880,9 @@ bool AtsStorageServiceImpl::saveCredentials(const uint8_t* data, uint16_t len) {
     LOG_D(ats::ErrorSource::Tsdb, evt::ATS_CRED_APPEND);
     bool appOk = mDeviceDb.append(2, rec);
     LOG_D(ats::ErrorSource::Tsdb, evt::ATS_CRED_APPEND_OK, (uint32_t)appOk);
-    mDeviceDb.flush();
+    bool flushOk = mDeviceDb.flush();
     LOG_D(ats::ErrorSource::Tsdb, evt::ATS_CRED_DONE);
-    return true;
+    return appOk && flushOk;
 }
 
 // ---------------------------------------------------------------------------

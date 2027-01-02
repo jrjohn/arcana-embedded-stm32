@@ -35,7 +35,7 @@ FIL     AtsStorageServiceImpl::sSharedFil                         = {};
 namespace {
 bool     g_loadOk    = false;
 bool     g_saveOk    = true;
-uint8_t  g_stored[256] = {};
+uint8_t  g_stored[AtsStorageService::CREDENTIALS_MAX] = {};
 uint16_t g_storedLen = 0;
 } // anonymous namespace
 
@@ -111,8 +111,8 @@ bool AtsStorageServiceImpl::loadCredentials(uint8_t* out, uint16_t bufSize,
 }
 
 bool AtsStorageServiceImpl::saveCredentials(const uint8_t* data, uint16_t len) {
-    if (!g_saveOk) return false;
-    if (len > sizeof(g_stored)) len = sizeof(g_stored);
+    /* Same limit as the real storage: accepting more hid that nothing was ever stored */
+    if (!g_saveOk || len > sizeof(g_stored)) return false;
     std::memcpy(g_stored, data, len);
     g_storedLen = len;
     g_loadOk    = true;     /* successful save → next load returns the bytes */
