@@ -59,15 +59,14 @@ RegistrationServiceImpl& RegistrationServiceImpl::getInstance() {
 }
 
 // ---------------------------------------------------------------------------
-// Credential persistence — device.ats ch2 (primary) or creds.enc (fallback)
+// Credential persistence — one record in device.ats ch2, and a copy in creds.enc
 // ---------------------------------------------------------------------------
-// Encrypted format: [nonce:12][encrypted_payload:220]
-// Payload: [user:36][pass:36][broker:36][port:2][token:72][prefix:36] = 218 + 2 pad
-// creds.enc: [magic "CRD1":4][nonce:12][encrypted:220][crc32:4] = 240 bytes
+// device.ats: packRecord() below; the database encrypts its blocks.
+// creds.enc:  [magic "CRD1":4][nonce:12][encrypted packCreds():256][crc32:4] = 276 bytes
 
 static const uint16_t CRED_PLAIN_SIZE = 256;
 static const uint8_t  CRED_MAGIC[4] = {'C','R','D','1'};
-static const uint16_t CRED_FILE_SIZE = 4 + 12 + CRED_PLAIN_SIZE + 4;  // 240
+static const uint16_t CRED_FILE_SIZE = 4 + 12 + CRED_PLAIN_SIZE + 4;  // 276
 
 extern "C" volatile uint8_t g_exfat_ready;
 
@@ -120,19 +119,76 @@ static bool unpackCreds(const uint8_t* plain, RegistrationService::Credentials& 
     return c.mqttUser[0] != '\0' && c.mqttBroker[0] != '\0';
 }
 
+// --- device.ats record: the fixed layout of packCreds() does not fit, so strings are stored
+// one after the other. [magic:2][hasCommKey:1][port:2][commKey:32][5 strings, each ending in 0]
+
+static const uint16_t CRED_RECORD_SIZE = atsstorage::AtsStorageService::CREDENTIALS_MAX;
+static const uint8_t  CRED_RECORD_MAGIC[2] = {'C','2'};
+static const uint16_t CRED_RECORD_HEADER = 2 + 1 + 2 + 32;
+typedef RegistrationService::Credentials Creds;
+// The user name is the device id (8 characters); every other string may use its whole field.
+static_assert(CRED_RECORD_HEADER + 9 + sizeof(Creds::mqttPass) + sizeof(Creds::mqttBroker)
+              + sizeof(Creds::uploadToken) + sizeof(Creds::topicPrefix) <= CRED_RECORD_SIZE,
+              "credentials do not fit in one device.ats record");
+
+static bool putString(uint8_t* rec, uint16_t& off, const char* field, size_t fieldSize) {
+    size_t len = strnlen(field, fieldSize);
+    if (len == fieldSize || off + len + 1 > CRED_RECORD_SIZE) return false;
+    memcpy(rec + off, field, len);
+    off += (uint16_t)(len + 1);  // the record is zeroed, so the terminator is there
+    return true;
+}
+
+static bool getString(const uint8_t* rec, uint16_t& off, char* field, size_t fieldSize) {
+    size_t len = strnlen((const char*)rec + off, CRED_RECORD_SIZE - off);
+    if (off + len >= CRED_RECORD_SIZE || len >= fieldSize) return false;
+    memset(field, 0, fieldSize);
+    memcpy(field, rec + off, len);
+    off += (uint16_t)(len + 1);
+    return true;
+}
+
+static bool packRecord(uint8_t* rec, const Creds& c) {
+    memset(rec, 0, CRED_RECORD_SIZE);
+    memcpy(rec, CRED_RECORD_MAGIC, 2);
+    rec[2] = c.hasCommKey ? 1 : 0;
+    memcpy(rec + 3, &c.mqttPort, 2);
+    memcpy(rec + 5, c.commKey, 32);
+    uint16_t off = CRED_RECORD_HEADER;
+    return putString(rec, off, c.mqttUser, sizeof(c.mqttUser))
+        && putString(rec, off, c.mqttPass, sizeof(c.mqttPass))
+        && putString(rec, off, c.mqttBroker, sizeof(c.mqttBroker))
+        && putString(rec, off, c.uploadToken, sizeof(c.uploadToken))
+        && putString(rec, off, c.topicPrefix, sizeof(c.topicPrefix));
+}
+
+static bool unpackRecord(const uint8_t* rec, Creds& c) {
+    if (memcmp(rec, CRED_RECORD_MAGIC, 2) != 0) return false;
+    c.hasCommKey = (rec[2] == 1);
+    memcpy(&c.mqttPort, rec + 3, 2);
+    memcpy(c.commKey, rec + 5, 32);
+    uint16_t off = CRED_RECORD_HEADER;
+    return getString(rec, off, c.mqttUser, sizeof(c.mqttUser))
+        && getString(rec, off, c.mqttPass, sizeof(c.mqttPass))
+        && getString(rec, off, c.mqttBroker, sizeof(c.mqttBroker))
+        && getString(rec, off, c.uploadToken, sizeof(c.uploadToken))
+        && getString(rec, off, c.topicPrefix, sizeof(c.topicPrefix))
+        && c.mqttUser[0] != '\0' && c.mqttBroker[0] != '\0';
+}
+
 // --- Try device.ats ch2 ---
 
 static bool loadFromDeviceAts(uint8_t* deviceKey, RegistrationService::Credentials& creds) {
     auto& storage = *RegistrationServiceImpl::getInstance().input.Storage;
     if (!storage.isReady()) return false;
 
-    uint8_t data[CRED_PLAIN_SIZE];
+    uint8_t data[CRED_RECORD_SIZE];
     uint16_t dataLen = 0;
-    if (!storage.loadCredentials(data, sizeof(data), dataLen) || dataLen < CRED_PLAIN_SIZE)
+    if (!storage.loadCredentials(data, sizeof(data), dataLen) || dataLen < CRED_RECORD_SIZE)
         return false;
 
     // Block encryption protects the data — no app-level decrypt needed
-    return unpackCreds(data, creds);
+    return unpackRecord(data, creds);
 }
 
 static bool saveToDeviceAts(uint8_t* deviceKey, const RegistrationService::Credentials& creds) {
@@ -140,9 +196,8 @@ static bool saveToDeviceAts(uint8_t* deviceKey, const RegistrationService::Crede
     if (!storage.isReady()) return false;
 
     // Block encryption protects the data — store plaintext credentials
-    uint8_t data[CRED_PLAIN_SIZE];
-    packCreds(data, creds);
-    return storage.saveCredentials(data, sizeof(data));
+    uint8_t data[CRED_RECORD_SIZE];
+    return packRecord(data, creds) && storage.saveCredentials(data, sizeof(data));
 }
 
 // --- Fallback: creds.enc file ---
@@ -237,17 +292,15 @@ bool RegistrationServiceImpl::loadCredentials() {
 }
 
 bool RegistrationServiceImpl::saveCredentials() {
+    // Both copies every time: a stale creds.enc must never be what is left when device.ats is lost
     bool ok = false;
-    // Primary: device.ats ch2 (black box)
     if (saveToDeviceAts(mDeviceKey, mCreds)) {
         LOG_I(ats::ErrorSource::Reg, evt::REG_SAVED_CH2);
         ok = true;
-    } else {
-        // Fallback: creds.enc (old boards without ch2)
-        if (saveToFile(mDeviceKey, mCreds)) {
-            LOG_I(ats::ErrorSource::Reg, evt::REG_SAVED_ENC);
-            ok = true;
-        }
+    }
+    if (saveToFile(mDeviceKey, mCreds)) {
+        LOG_I(ats::ErrorSource::Reg, evt::REG_SAVED_ENC);
+        ok = true;
     }
     if (!ok) LOG_E(ats::ErrorSource::Reg, evt::REG_SAVE_FAIL);
     return ok;

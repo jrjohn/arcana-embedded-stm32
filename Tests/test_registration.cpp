@@ -106,6 +106,24 @@ void buildPlainCreds(uint8_t plain[256],
     }
 }
 
+/* The record saveCredentials() keeps in device.ats. */
+constexpr uint16_t kAtsRecord = arcana::atsstorage::AtsStorageService::CREDENTIALS_MAX;
+void buildAtsRecord(uint8_t rec[kAtsRecord],
+                    const char* user, const char* pass, const char* broker,
+                    uint16_t port, const char* token, const char* prefix,
+                    bool hasCommKey, const uint8_t commKey[32]) {
+    std::memset(rec, 0, kAtsRecord);
+    std::memcpy(rec, "C2", 2);
+    rec[2] = hasCommKey ? 1 : 0;
+    std::memcpy(rec + 3, &port, 2);
+    if (hasCommKey) std::memcpy(rec + 5, commKey, 32);
+    size_t off = 37;
+    for (const char* s : {user, pass, broker, token, prefix}) {
+        std::strcpy(reinterpret_cast<char*>(rec + off), s);
+        off += std::strlen(s) + 1;
+    }
+}
+
 /* Encode an arcana_RegisterResponse into protobuf bytes. */
 size_t encodeRegisterResponse(uint8_t* outBuf, size_t outBufSize,
                               bool success,
@@ -177,9 +195,9 @@ TEST(RegistrationLifecycle, InvalidateClearsValidFlag) {
     auto& reg = RegistrationServiceImpl::getInstance();
     resetAll(reg);
     /* Inject a valid creds blob via the device.ats path */
-    uint8_t plain[256];
-    buildPlainCreds(plain, "DEADBEEF", "p", "b", 1883, "t", "/x", false, nullptr);
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    uint8_t plain[kAtsRecord];
+    buildAtsRecord(plain, "DEADBEEF", "p", "b", 1883, "t", "/x", false, nullptr);
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
 
     EXPECT_TRUE(reg.loadCredentials());
@@ -197,12 +215,12 @@ TEST(RegistrationStorage, LoadFromDeviceAtsHappyPath) {
     auto& reg = RegistrationServiceImpl::getInstance();
     resetAll(reg);
 
-    uint8_t plain[256];
-    buildPlainCreds(plain, "DEADBEEF",
+    uint8_t plain[kAtsRecord];
+    buildAtsRecord(plain, "DEADBEEF",
                     "secretpass", "broker.example",
                     1883, "Token0123", "/arcana/DEADBEEF",
                     false, nullptr);
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
 
     EXPECT_TRUE(reg.loadCredentials());
@@ -217,9 +235,9 @@ TEST(RegistrationStorage, LoadFromDeviceAtsCorruptUserFallsThroughToFile) {
     resetAll(reg);
 
     /* device.ats has wrong user → fall through to creds.enc */
-    uint8_t plainBad[256];
-    buildPlainCreds(plainBad, "WRONG_ID", "p", "b", 1, "t", "/x", false, nullptr);
-    arcana::atsstorage::test_storage_set_stored(plainBad, 256);
+    uint8_t plainBad[kAtsRecord];
+    buildAtsRecord(plainBad, "WRONG_ID", "p", "b", 1, "t", "/x", false, nullptr);
+    arcana::atsstorage::test_storage_set_stored(plainBad, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
 
     /* And no creds.enc file → should return false */
@@ -234,9 +252,9 @@ TEST(RegistrationStorage, LoadFromDeviceAtsNewFormatWithCommKey) {
     uint8_t commKey[32];
     for (int i = 0; i < 32; ++i) commKey[i] = (uint8_t)(0xC0 + i);
 
-    uint8_t plain[256];
-    buildPlainCreds(plain, "DEADBEEF", "p", "b", 8883, "t", "/x", true, commKey);
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    uint8_t plain[kAtsRecord];
+    buildAtsRecord(plain, "DEADBEEF", "p", "b", 8883, "t", "/x", true, commKey);
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
 
     EXPECT_TRUE(reg.loadCredentials());
@@ -253,11 +271,11 @@ TEST(RegistrationStorage, SaveCredentialsToDeviceAtsRoundTrip) {
 
     /* Simulate a successful registration by loading once with a known blob,
      * then save back through saveCredentials() and verify the stub stored it. */
-    uint8_t plain[256];
+    uint8_t plain[kAtsRecord];
     uint8_t commKey[32] = {};
     for (int i = 0; i < 32; ++i) commKey[i] = (uint8_t)i;
-    buildPlainCreds(plain, "DEADBEEF", "u1", "b1", 1234, "t1", "/p1", true, commKey);
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    buildAtsRecord(plain, "DEADBEEF", "u1", "b1", 1234, "t1", "/p1", true, commKey);
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
     ASSERT_TRUE(reg.loadCredentials());
 
@@ -267,16 +285,77 @@ TEST(RegistrationStorage, SaveCredentialsToDeviceAtsRoundTrip) {
 
     EXPECT_TRUE(reg.saveCredentials());
     /* The stub stored the bytes — verify length */
-    EXPECT_EQ(arcana::atsstorage::test_storage_stored_len(), 256u);
+    EXPECT_EQ(arcana::atsstorage::test_storage_stored_len(), kAtsRecord);
+}
+
+/* The longest answer the server may send (every field full), a restart, and no creds.enc to help. */
+TEST(RegistrationStorage, LongestCredentialsSurviveARestartInDeviceAts) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    const std::string pass(35, 'p'), broker(35, 'b'), token(71, 't'), prefix(35, 'x');
+    uint8_t commKey[32];
+    for (int i = 0; i < 32; ++i) commKey[i] = (uint8_t)(0xFF - i);
+
+    uint8_t rec[kAtsRecord];
+    buildAtsRecord(rec, "DEADBEEF", pass.c_str(), broker.c_str(), 8883, token.c_str(), prefix.c_str(), true, commKey);
+    arcana::atsstorage::test_storage_set_stored(rec, kAtsRecord);
+    arcana::atsstorage::test_storage_set_load_ok(true);
+    ASSERT_TRUE(reg.loadCredentials());
+    arcana::atsstorage::test_storage_reset();
+
+    ASSERT_TRUE(reg.saveCredentials());
+    reg.invalidate();
+    f_unlink("creds.enc");
+
+    ASSERT_TRUE(reg.loadCredentials());
+    EXPECT_STREQ(reg.credentials().mqttUser, "DEADBEEF");
+    EXPECT_EQ(reg.credentials().mqttPass, pass);
+    EXPECT_EQ(reg.credentials().mqttBroker, broker);
+    EXPECT_EQ(reg.credentials().mqttPort, 8883);
+    EXPECT_EQ(reg.credentials().uploadToken, token);
+    EXPECT_EQ(reg.credentials().topicPrefix, prefix);
+    EXPECT_EQ(0, std::memcmp(reg.getCommKey(), commKey, 32));
+}
+
+TEST(RegistrationStorage, SaveCredentialsAlsoRefreshesTheFile) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    uint8_t rec[kAtsRecord];
+    buildAtsRecord(rec, "DEADBEEF", "new", "b", 1, "t", "/x", false, nullptr);
+    arcana::atsstorage::test_storage_set_stored(rec, kAtsRecord);
+    arcana::atsstorage::test_storage_set_load_ok(true);
+    ASSERT_TRUE(reg.loadCredentials());
+
+    ASSERT_TRUE(reg.saveCredentials());
+    arcana::atsstorage::test_storage_reset();   /* device.ats lost */
+    reg.invalidate();
+
+    ASSERT_TRUE(reg.loadCredentials());
+    EXPECT_STREQ(reg.credentials().mqttPass, "new");
+}
+
+/* A record without a terminator, and one from an older layout, are refused, not read past the end. */
+TEST(RegistrationStorage, DamagedDeviceAtsRecordIsRefused) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    uint8_t rec[kAtsRecord];
+    std::memset(rec, 'A', sizeof(rec));
+    arcana::atsstorage::test_storage_set_stored(rec, kAtsRecord);
+    arcana::atsstorage::test_storage_set_load_ok(true);
+    EXPECT_FALSE(reg.loadCredentials());
+
+    std::memcpy(rec, "C2", 2);
+    arcana::atsstorage::test_storage_set_stored(rec, kAtsRecord);
+    EXPECT_FALSE(reg.loadCredentials());
 }
 
 TEST(RegistrationStorage, SaveCredentialsFallsThroughToFile) {
     auto& reg = RegistrationServiceImpl::getInstance();
     resetAll(reg);
 
-    uint8_t plain[256];
-    buildPlainCreds(plain, "DEADBEEF", "u", "b", 1, "t", "/x", false, nullptr);
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    uint8_t plain[kAtsRecord];
+    buildAtsRecord(plain, "DEADBEEF", "u", "b", 1, "t", "/x", false, nullptr);
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
     ASSERT_TRUE(reg.loadCredentials());
 
@@ -315,10 +394,10 @@ TEST(RegistrationFile, LoadFromFileHappyPath) {
 
     /* Build a valid creds.enc by going through saveCredentials with device.ats
      * disabled (so it falls back to file save). */
-    uint8_t plain[256];
-    buildPlainCreds(plain, "DEADBEEF", "fileuser", "filebroker",
+    uint8_t plain[kAtsRecord];
+    buildAtsRecord(plain, "DEADBEEF", "fileuser", "filebroker",
                     1883, "filetoken", "/file", false, nullptr);
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
     ASSERT_TRUE(reg.loadCredentials());
     arcana::atsstorage::test_storage_set_save_ok(false);
@@ -481,8 +560,8 @@ TEST(RegistrationStorage, LoadFromDeviceAtsAllZerosFailsUnpack) {
     resetAll(reg);
 
     /* No magic at either offset 218 or 254 → unpackCreds returns false */
-    uint8_t plain[256] = {0};
-    arcana::atsstorage::test_storage_set_stored(plain, 256);
+    uint8_t plain[kAtsRecord] = {0};
+    arcana::atsstorage::test_storage_set_stored(plain, kAtsRecord);
     arcana::atsstorage::test_storage_set_load_ok(true);
 
     EXPECT_FALSE(reg.loadCredentials());

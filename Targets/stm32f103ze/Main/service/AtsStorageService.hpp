@@ -55,6 +55,8 @@ public:
     /** Shared FIL for sequential operations (compact at boot, upload at runtime) */
     virtual FIL& sharedFil() = 0;
     virtual bool saveTzConfig(int16_t offsetMin, uint8_t autoCheck) = 0;
+    /** Room for credentials in one device.ats record; saveCredentials() refuses more. */
+    static const uint16_t CREDENTIALS_MAX = 232;
     virtual bool loadCredentials(uint8_t* outBuf, uint16_t bufSize, uint16_t& outLen) = 0;
     virtual bool saveCredentials(const uint8_t* data, uint16_t len) = 0;
 
