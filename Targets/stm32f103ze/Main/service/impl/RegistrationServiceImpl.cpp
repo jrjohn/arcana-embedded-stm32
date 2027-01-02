@@ -278,11 +278,13 @@ bool RegistrationServiceImpl::loadCredentials() {
         }
         LOG_W(ats::ErrorSource::Reg, evt::REG_CH2_CORRUPT);
     }
-    // Fallback: creds.enc (old boards without ch2)
+    // Fallback: creds.enc (boards registered by older firmware have only this copy)
     if (loadFromFile(mDeviceKey, mCreds)) {
         if (strcmp(mCreds.mqttUser, mDeviceId) == 0) {
             mCreds.valid = true;
             LOG_I(ats::ErrorSource::Reg, evt::REG_LOADED_ENC);
+            // Put the missing copy back; the board works without it, so a failure is not an error
+            if (saveToDeviceAts(mDeviceKey, mCreds)) LOG_I(ats::ErrorSource::Reg, evt::REG_SAVED_CH2);
             return true;
         }
         LOG_W(ats::ErrorSource::Reg, evt::REG_ENC_CORRUPT);

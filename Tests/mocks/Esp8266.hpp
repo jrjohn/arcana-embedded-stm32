@@ -43,6 +43,7 @@ public:
     }
 
     bool sendData(const uint8_t* data, uint16_t len, uint32_t /*timeoutMs*/ = 1000) {
+        if (len > MAX_SEND) return false;
         mSentData.emplace_back(data, data + len);
         loadNextResponse();
         return true;
@@ -91,6 +92,8 @@ public:
     void clearRequest() { mRequestedUser = User::None; }
 
     static const uint16_t RX_BUF_SIZE = 512;
+    /** The module takes at most this many bytes after one AT+CIPSEND. */
+    static const uint16_t MAX_SEND = 2048;
 
     /* ── Test control surface ────────────────────────────────────────────── */
     void resetForTest() {

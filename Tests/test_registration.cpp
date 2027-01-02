@@ -334,6 +334,29 @@ TEST(RegistrationStorage, SaveCredentialsAlsoRefreshesTheFile) {
     EXPECT_STREQ(reg.credentials().mqttPass, "new");
 }
 
+/* A board registered by older firmware has only creds.enc; the update puts the other copy back. */
+TEST(RegistrationStorage, BoardWithOnlyTheFileGetsItsDeviceAtsRecord) {
+    auto& reg = RegistrationServiceImpl::getInstance();
+    resetAll(reg);
+    uint8_t rec[kAtsRecord], commKey[32] = {7};
+    buildAtsRecord(rec, "DEADBEEF", "old", "b", 1, "t", "/x", true, commKey);
+    arcana::atsstorage::test_storage_set_stored(rec, kAtsRecord);
+    arcana::atsstorage::test_storage_set_load_ok(true);
+    ASSERT_TRUE(reg.loadCredentials());
+    arcana::atsstorage::test_storage_set_save_ok(false);
+    ASSERT_TRUE(reg.saveCredentials());
+    arcana::atsstorage::test_storage_reset();
+    ASSERT_EQ(arcana::atsstorage::test_storage_stored_len(), 0u);
+
+    reg.invalidate();
+    ASSERT_TRUE(reg.loadCredentials());          /* first start after the update: from creds.enc */
+    f_unlink("creds.enc");
+    reg.invalidate();
+    ASSERT_TRUE(reg.loadCredentials());          /* next start: from device.ats */
+    EXPECT_STREQ(reg.credentials().mqttPass, "old");
+    EXPECT_EQ(0, std::memcmp(reg.getCommKey(), commKey, 32));
+}
+
 /* A record without a terminator, and one from an older layout, are refused, not read past the end. */
 TEST(RegistrationStorage, DamagedDeviceAtsRecordIsRefused) {
     auto& reg = RegistrationServiceImpl::getInstance();

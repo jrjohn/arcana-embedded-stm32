@@ -12,6 +12,8 @@
 #include "FreeRTOS.h"
 #include "semphr.h"
 #include "queue.h"
+#include "FrameAssembler.hpp"
+
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -83,6 +85,8 @@ public:
 
     /** Stage a fake assembled frame for the next processRxRing() pop. */
     void pushFrame(const uint8_t* data, uint16_t len) {
+        /* The real driver's assembler drops a longer frame */
+        if (len > FrameAssembler::MAX_FRAME) return;
         mFrames.emplace_back(data, data + len);
     }
 
